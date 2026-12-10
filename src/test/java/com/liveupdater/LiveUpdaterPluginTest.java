@@ -1,13 +1,13 @@
-package com.osrslivetracker;
+package com.liveupdater;
 
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
 
-public class OsrsLiveTrackerPluginTest
+public class LiveUpdaterPluginTest
 {
 	public static void main(String[] args) throws Exception
 	{
-		ExternalPluginManager.loadBuiltin(OsrsLiveTrackerPlugin.class);
+		ExternalPluginManager.loadBuiltin(LiveUpdaterPlugin.class);
 		RuneLite.main(args);
 	}
 }

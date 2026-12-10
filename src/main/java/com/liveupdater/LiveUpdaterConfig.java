@@ -1,14 +1,14 @@
-package com.osrslivetracker;
+package com.liveupdater;
 
 import net.runelite.client.config.Config;
 import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigItem;
 import net.runelite.client.config.ConfigSection;
 
-@ConfigGroup(OsrsLiveTrackerConfig.GROUP)
-public interface OsrsLiveTrackerConfig extends Config
+@ConfigGroup(LiveUpdaterConfig.GROUP)
+public interface LiveUpdaterConfig extends Config
 {
-	String GROUP = "osrslivetracker";
+	String GROUP = "liveupdater";
 
 	@ConfigSection(
 		name = "Connection",

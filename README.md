@@ -1,4 +1,4 @@
-# OSRS Live Tracker
+# Live Updater
 
 A RuneLite plugin that sends your own XP, levels, loot, kill counts, collection log slots, pets, quests and deaths to a server you choose, within seconds of them happening. Use it to feed a personal dashboard, a group tracker, or anything else you build.
 
@@ -6,10 +6,10 @@ The plugin only sends. It never opens a port, never accepts commands from the se
 
 ## Setup
 
-1. Install **OSRS Live Tracker** from the Plugin Hub.
+1. Install **Live Updater** from the Plugin Hub.
 2. Open its settings and enter your receiver's **Endpoint base URL** (for example `https://example.com/osrs`) and **API token**.
 3. Turn on **Send data**. RuneLite asks you to confirm, because your data goes to a server the RuneLite developers do not control.
-4. Open the OSRS Live Tracker side panel and press **Test connection**.
+4. Open the Live Updater side panel and press **Test connection**.
 
 The endpoint must start with `https://`. Plain `http://` is allowed only for `localhost`, `127.0.0.1` and `[::1]`, for local testing.
 

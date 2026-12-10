@@ -1,4 +1,4 @@
-package com.osrslivetracker;
+package com.liveupdater;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -108,10 +108,10 @@ public class EventSenderTest
 		sender.stop();
 	}
 
-	private static TrackerEvent event(AccountInfo account, String padding)
+	private static LiveEvent event(AccountInfo account, String padding)
 	{
-		return new TrackerEvent("XP", System.currentTimeMillis(), 1, "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90", 420,
-			TrackerEvent.data("skill", "SLAYER", "gained", 10, "xp", 100, "level", 2, "pad", padding), account);
+		return new LiveEvent("XP", System.currentTimeMillis(), 1, "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90", 420,
+			LiveEvent.data("skill", "SLAYER", "gained", 10, "xp", 100, "level", 2, "pad", padding), account);
 	}
 
 	private void enqueue(int count, AccountInfo account, String padding)
@@ -144,7 +144,7 @@ public class EventSenderTest
 		assertEquals("POST", request.method());
 		assertEquals("Bearer secret-token", request.header("Authorization"));
 		assertEquals("1", request.header("X-Schema-Version"));
-		assertEquals("osrs-live-tracker/1.0.0", request.header("User-Agent"));
+		assertEquals("live-updater/1.0.0", request.header("User-Agent"));
 		assertEquals("application/json", request.body().contentType().toString());
 		assertNull(request.header("Content-Encoding"));
 
@@ -152,7 +152,7 @@ public class EventSenderTest
 		assertEquals(1, body.get("schemaVersion").getAsInt());
 		assertEquals(request.header("Idempotency-Key"), body.get("batchId").getAsString());
 		assertTrue(body.get("sentAt").getAsLong() > 0);
-		assertEquals("osrs-live-tracker", body.getAsJsonObject("client").get("plugin").getAsString());
+		assertEquals("live-updater", body.getAsJsonObject("client").get("plugin").getAsString());
 		assertEquals("1.13.10", body.getAsJsonObject("client").get("runeliteVersion").getAsString());
 		JsonElement hash = body.getAsJsonObject("account").get("accountHash");
 		assertTrue(hash.getAsJsonPrimitive().isString());

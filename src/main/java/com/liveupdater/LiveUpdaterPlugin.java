@@ -1,4 +1,4 @@
-package com.osrslivetracker;
+package com.liveupdater;
 
 import com.google.gson.Gson;
 import com.google.inject.Provides;
@@ -52,13 +52,13 @@ import okhttp3.OkHttpClient;
 
 @Slf4j
 @PluginDescriptor(
-	name = "OSRS Live Tracker",
+	name = "Live Updater",
 	description = "Sends your own XP, loot, kill counts and more to a server you configure",
 	tags = {"xp", "loot", "tracker", "sync", "api", "webhook"}
 )
-public class OsrsLiveTrackerPlugin extends Plugin
+public class LiveUpdaterPlugin extends Plugin
 {
-	static final String PLUGIN_ID = "osrs-live-tracker";
+	static final String PLUGIN_ID = "live-updater";
 	static final String PLUGIN_VERSION = "1.0.0";
 
 	private static final int FIRST_SNAPSHOT_DELAY_TICKS = 2;
@@ -77,7 +77,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 	private ClientThread clientThread;
 
 	@Inject
-	private OsrsLiveTrackerConfig config;
+	private LiveUpdaterConfig config;
 
 	@Inject
 	private ItemManager itemManager;
@@ -155,9 +155,9 @@ public class OsrsLiveTrackerPlugin extends Plugin
 	}
 
 	@Provides
-	OsrsLiveTrackerConfig provideConfig(ConfigManager configManager)
+	LiveUpdaterConfig provideConfig(ConfigManager configManager)
 	{
-		return configManager.getConfig(OsrsLiveTrackerConfig.class);
+		return configManager.getConfig(LiveUpdaterConfig.class);
 	}
 
 	@Override
@@ -167,11 +167,11 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		sender.updateConfig(config.syncEnabled(), config.endpointUrl(), config.apiToken());
 		sender.start();
 
-		LiveTrackerPanel panel = new LiveTrackerPanel(sender::testConnection);
+		LiveUpdaterPanel panel = new LiveUpdaterPanel(sender::testConnection);
 		sender.setStatusListener(status -> SwingUtilities.invokeLater(() -> panel.update(status)));
 		BufferedImage icon = ImageUtil.loadImageResource(getClass(), "icon.png");
 		navButton = NavigationButton.builder()
-			.tooltip("OSRS Live Tracker")
+			.tooltip("Live Updater")
 			.icon(icon)
 			.priority(10)
 			.panel(panel)
@@ -216,7 +216,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
-		if (!OsrsLiveTrackerConfig.GROUP.equals(event.getGroup()))
+		if (!LiveUpdaterConfig.GROUP.equals(event.getGroup()))
 		{
 			return;
 		}
@@ -290,7 +290,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 				xpTracker.seed(skill, xp, client.getRealSkillLevel(skill));
 			}
 		}
-		emit("SESSION_START", TrackerEvent.data());
+		emit("SESSION_START", LiveEvent.data());
 	}
 
 	private void endSession(String reason)
@@ -302,7 +302,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		}
 		drainXp();
 		flushPendingChat(true);
-		emit("SESSION_END", TrackerEvent.data(
+		emit("SESSION_END", LiveEvent.data(
 			"reason", reason,
 			"durationMs", System.currentTimeMillis() - ending.startedAt));
 		session = null;
@@ -389,11 +389,11 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		Map<String, Object> skills = new LinkedHashMap<>();
 		for (Skill skill : trackedSkills())
 		{
-			skills.put(skill.name(), TrackerEvent.data(
+			skills.put(skill.name(), LiveEvent.data(
 				"xp", client.getSkillExperience(skill),
 				"level", client.getRealSkillLevel(skill)));
 		}
-		emit("STATS_SNAPSHOT", TrackerEvent.data(
+		emit("STATS_SNAPSHOT", LiveEvent.data(
 			"totalXp", client.getOverallExperience(),
 			"totalLevel", client.getTotalLevel(),
 			"skills", skills));
@@ -411,7 +411,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		XpTracker.LevelUp levelUp = xpTracker.onStatChanged(event.getSkill(), event.getXp(), event.getLevel());
 		if (levelUp != null && config.sendLevels())
 		{
-			emit("LEVEL", TrackerEvent.data(
+			emit("LEVEL", LiveEvent.data(
 				"skill", levelUp.getSkill().name(),
 				"previousLevel", levelUp.getPreviousLevel(),
 				"level", levelUp.getLevel(),
@@ -429,7 +429,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		}
 		for (XpTracker.Gain gain : gains)
 		{
-			emit("XP", TrackerEvent.data(
+			emit("XP", LiveEvent.data(
 				"skill", gain.getSkill().name(),
 				"gained", gain.getGained(),
 				"xp", gain.getXp(),
@@ -443,7 +443,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 	public void onNpcLootReceived(NpcLootReceived event)
 	{
 		NPC npc = event.getNpc();
-		emitLoot(TrackerEvent.data(
+		emitLoot(LiveEvent.data(
 			"kind", "NPC",
 			"name", npc.getName(),
 			"id", npc.getId(),
@@ -454,7 +454,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 	public void onPlayerLootReceived(PlayerLootReceived event)
 	{
 		// never the opponent's name
-		emitLoot(TrackerEvent.data("kind", "PLAYER", "name", "PvP"), event.getItems());
+		emitLoot(LiveEvent.data("kind", "PLAYER", "name", "PvP"), event.getItems());
 	}
 
 	@Subscribe
@@ -466,7 +466,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		{
 			return;
 		}
-		emitLoot(TrackerEvent.data("kind", type.name(), "name", event.getName()), event.getItems());
+		emitLoot(LiveEvent.data("kind", type.name(), "name", event.getName()), event.getItems());
 	}
 
 	private void emitLoot(Map<String, Object> source, Collection<ItemStack> stacks)
@@ -494,7 +494,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 			ItemComposition composition = itemManager.getItemComposition(id);
 			long gePrice = itemManager.getItemPrice(id);
 			total += gePrice * quantity;
-			items.add(TrackerEvent.data(
+			items.add(LiveEvent.data(
 				"id", id,
 				"name", composition.getName(),
 				"quantity", quantity,
@@ -505,7 +505,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		{
 			return;
 		}
-		emit("LOOT", TrackerEvent.data("source", source, "items", items, "totalGePrice", total));
+		emit("LOOT", LiveEvent.data("source", source, "items", items, "totalGePrice", total));
 	}
 
 	// ---- chat based events ----
@@ -562,7 +562,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		{
 			if (config.sendCollectionLog())
 			{
-				emit("COLLECTION_LOG", TrackerEvent.data("itemName", collectionItem, "itemId", resolveItemId(collectionItem)));
+				emit("COLLECTION_LOG", LiveEvent.data("itemName", collectionItem, "itemId", resolveItemId(collectionItem)));
 			}
 			return;
 		}
@@ -639,7 +639,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		int questPoints = client.getVarpValue(VarPlayerID.QP);
 		for (String quest : pendingQuests)
 		{
-			emit("QUEST", TrackerEvent.data("name", quest, "questPoints", questPoints));
+			emit("QUEST", LiveEvent.data("name", quest, "questPoints", questPoints));
 		}
 		pendingQuests.clear();
 	}
@@ -661,7 +661,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 			return;
 		}
 		ChatPatterns.Duration d = p.duration;
-		emit("KILL_COUNT", TrackerEvent.data(
+		emit("KILL_COUNT", LiveEvent.data(
 			"name", p.kc.getName(),
 			"count", p.kc.getCount(),
 			"timeMs", d == null ? null : d.getTimeMs(),
@@ -674,7 +674,7 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		{
 			return;
 		}
-		emit("PET", TrackerEvent.data(
+		emit("PET", LiveEvent.data(
 			"name", p.name,
 			"duplicate", p.pet.isDuplicate(),
 			"backpack", p.pet.isBackpack()));
@@ -692,9 +692,9 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		}
 		boolean hasKiller = lastTargetName != null && s.tick - lastTargetTick <= KILLER_MEMORY_TICKS;
 		Map<String, Object> killer = hasKiller
-			? TrackerEvent.data("kind", lastTargetIsPlayer ? "PLAYER" : "NPC", "name", lastTargetName)
+			? LiveEvent.data("kind", lastTargetIsPlayer ? "PLAYER" : "NPC", "name", lastTargetName)
 			: null;
-		emit("DEATH", TrackerEvent.data("killer", killer, "pvp", hasKiller && lastTargetIsPlayer));
+		emit("DEATH", LiveEvent.data("killer", killer, "pvp", hasKiller && lastTargetIsPlayer));
 	}
 
 	// ---- queueing ----
@@ -706,6 +706,6 @@ public class OsrsLiveTrackerPlugin extends Plugin
 		{
 			return;
 		}
-		sender.enqueue(new TrackerEvent(type, System.currentTimeMillis(), s.tick, s.id, s.world, data, s.account));
+		sender.enqueue(new LiveEvent(type, System.currentTimeMillis(), s.tick, s.id, s.world, data, s.account));
 	}
 }

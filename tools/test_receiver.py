@@ -2,7 +2,7 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Throwaway local receiver for the OSRS Live Tracker ingest contract v1.
+"""Throwaway local receiver for the Live Updater ingest contract v1.
 
 Logs every batch, dedupes on eventId, validates the envelope and each event, and can be told to
 return any status code on demand so you can exercise retries, pauses and splits.

@@ -1,4 +1,4 @@
-package com.osrslivetracker;
+package com.liveupdater;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -11,7 +11,7 @@ import lombok.Getter;
  * so every field is final and {@code data} is unmodifiable.
  */
 @Getter
-public final class TrackerEvent
+public final class LiveEvent
 {
 	private final String eventId;
 	private final String type;
@@ -23,7 +23,7 @@ public final class TrackerEvent
 	// transient: not serialised into the event; used to group events into per-account batches
 	private final transient AccountInfo account;
 
-	TrackerEvent(String type, long occurredAt, Integer tick, String sessionId, Integer world,
+	LiveEvent(String type, long occurredAt, Integer tick, String sessionId, Integer world,
 		Map<String, Object> data, AccountInfo account)
 	{
 		this.eventId = UUID.randomUUID().toString();

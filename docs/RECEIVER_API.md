@@ -1,6 +1,6 @@
 # Receiver API guide (ingest contract v1)
 
-This is everything a server needs to accept data from the OSRS Live Tracker RuneLite plugin. It covers what the plugin sends, what it guarantees, what your receiver must do, and an example request and response for every event type.
+This is everything a server needs to accept data from the Live Updater RuneLite plugin. It covers what the plugin sends, what it guarantees, what your receiver must do, and an example request and response for every event type.
 
 The plugin is a one-way reporter. It POSTs batches of events to one base URL the user configures. It reads only the HTTP status, the `Retry-After` header and the counts in a `202` body. Nothing in a response changes what the plugin does beyond the retry and pause rules below.
 
@@ -39,7 +39,7 @@ Do not redirect. The plugin does not follow redirects, because following a redir
 | `Content-Encoding` | `POST`, when the JSON is over 1 KB | `gzip`. Smaller bodies are sent uncompressed. Accept both. |
 | `Idempotency-Key` | `POST` | The batch's `batchId`. |
 | `X-Schema-Version` | both | `1` |
-| `User-Agent` | both | `RuneLite/<runelite version>-<commit> osrs-live-tracker/<plugin version>`, for example `RuneLite/1.13.10-1a2b3c4 osrs-live-tracker/1.0.0`. RuneLite prepends its own product token to every request, so match on the substring `osrs-live-tracker/`, not the whole header. |
+| `User-Agent` | both | `RuneLite/<runelite version>-<commit> live-updater/<plugin version>`, for example `RuneLite/1.13.10-1a2b3c4 live-updater/1.0.0`. RuneLite prepends its own product token to every request, so match on the substring `live-updater/`, not the whole header. |
 
 The token is opaque to the plugin. It is stored as a RuneLite secret and is never logged.
 
@@ -53,7 +53,7 @@ Every `POST /v1/events` body is one batch from one game account. All timestamps 
   "batchId": "9b2f6c1e-4a7d-4f3b-8e21-0c5d7a9e1f42",
   "sentAt": 1765370012345,
   "client": {
-    "plugin": "osrs-live-tracker",
+    "plugin": "live-updater",
     "pluginVersion": "1.0.0",
     "runeliteVersion": "1.13.10"
   },
@@ -71,7 +71,7 @@ Every `POST /v1/events` body is one batch from one game account. All timestamps 
 | `schemaVersion` | integer | yes | `1` |
 | `batchId` | string, UUID v4 | yes | Same value as `Idempotency-Key`. Stable across retries of the same batch. A batch split after a `413` gets new `batchId`s. |
 | `sentAt` | integer (ms) | yes | Client clock when this attempt was serialised. Changes on each retry. Compare with `occurredAt` to estimate clock skew. |
-| `client.plugin` | string | yes | Always `osrs-live-tracker` |
+| `client.plugin` | string | yes | Always `live-updater` |
 | `client.pluginVersion` | string | yes | Semver |
 | `client.runeliteVersion` | string | yes | Informational |
 | `account.accountHash` | string | yes | RuneLite's account hash: a signed 64-bit integer as a decimal string. It is the stable account identity and survives name changes. Parse it as a 64-bit integer or keep it as a string; never as a JavaScript number. |
@@ -464,7 +464,7 @@ Connect, write and read timeouts are 10 s each. Respond well inside that.
 GET /osrs/v1/ping HTTP/1.1
 Authorization: Bearer 7f3a9c2e
 X-Schema-Version: 1
-User-Agent: RuneLite/1.13.10-1a2b3c4 osrs-live-tracker/1.0.0
+User-Agent: RuneLite/1.13.10-1a2b3c4 live-updater/1.0.0
 Cache-Control: no-cache
 ```
 
@@ -514,7 +514,7 @@ Content-Type: application/json
 Content-Encoding: gzip
 Idempotency-Key: 5d0c2b1a-9e8f-4a7b-b6c5-d4e3f2a1b0c9
 X-Schema-Version: 1
-User-Agent: RuneLite/1.13.10-1a2b3c4 osrs-live-tracker/1.0.0
+User-Agent: RuneLite/1.13.10-1a2b3c4 live-updater/1.0.0
 
 <gzip of the JSON below>
 ```
@@ -524,7 +524,7 @@ User-Agent: RuneLite/1.13.10-1a2b3c4 osrs-live-tracker/1.0.0
   "schemaVersion": 1,
   "batchId": "5d0c2b1a-9e8f-4a7b-b6c5-d4e3f2a1b0c9",
   "sentAt": 1765370130000,
-  "client": { "plugin": "osrs-live-tracker", "pluginVersion": "1.0.0", "runeliteVersion": "1.13.10" },
+  "client": { "plugin": "live-updater", "pluginVersion": "1.0.0", "runeliteVersion": "1.13.10" },
   "account": { "accountHash": "-4711237890123456789", "rsn": "Zezima", "accountType": "NORMAL" },
   "events": [
     {

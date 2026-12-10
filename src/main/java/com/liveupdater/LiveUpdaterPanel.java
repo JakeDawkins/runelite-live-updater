@@ -1,4 +1,4 @@
-package com.osrslivetracker;
+package com.liveupdater;
 
 import java.awt.BorderLayout;
 import java.awt.GridLayout;
@@ -16,7 +16,7 @@ import net.runelite.client.ui.PluginPanel;
 /**
  * Side panel showing whether sync is working. No game overlay.
  */
-class LiveTrackerPanel extends PluginPanel
+class LiveUpdaterPanel extends PluginPanel
 {
 	private final JLabel status = new JLabel("Off");
 	private final JLabel detail = new JLabel(" ");
@@ -28,7 +28,7 @@ class LiveTrackerPanel extends PluginPanel
 	private final JLabel queue = new JLabel();
 	private final JLabel testResult = new JLabel(" ");
 
-	LiveTrackerPanel(Consumer<Consumer<String>> testConnection)
+	LiveUpdaterPanel(Consumer<Consumer<String>> testConnection)
 	{
 		setLayout(new BorderLayout());
 		setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
@@ -36,7 +36,7 @@ class LiveTrackerPanel extends PluginPanel
 
 		JPanel rows = new JPanel(new GridLayout(0, 1, 0, 4));
 		rows.setBackground(ColorScheme.DARK_GRAY_COLOR);
-		JLabel title = new JLabel("OSRS Live Tracker");
+		JLabel title = new JLabel("Live Updater");
 		title.setForeground(ColorScheme.BRAND_ORANGE);
 		rows.add(title);
 		rows.add(status);

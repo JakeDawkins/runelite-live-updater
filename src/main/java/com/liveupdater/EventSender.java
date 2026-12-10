@@ -1,4 +1,4 @@
-package com.osrslivetracker;
+package com.liveupdater;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
@@ -72,12 +72,12 @@ final class EventSender
 	private static final class PendingBatch
 	{
 		private final String batchId = UUID.randomUUID().toString();
-		private final List<TrackerEvent> events;
+		private final List<LiveEvent> events;
 		private final AccountInfo account;
 		private boolean noGzip;
 		private boolean lastWasGzip;
 
-		private PendingBatch(List<TrackerEvent> events)
+		private PendingBatch(List<LiveEvent> events)
 		{
 			this.events = events;
 			// the newest event carries the freshest display name; the hash is the same for all
@@ -93,7 +93,7 @@ final class EventSender
 	private ScheduledFuture<?> tickFuture;
 
 	// shared with the client thread
-	private final ConcurrentLinkedQueue<TrackerEvent> queue = new ConcurrentLinkedQueue<>();
+	private final ConcurrentLinkedQueue<LiveEvent> queue = new ConcurrentLinkedQueue<>();
 	private final AtomicInteger queued = new AtomicInteger();
 	private final AtomicLong dropped = new AtomicLong();
 	private volatile Consumer<SyncStatus> statusListener = s -> { };
@@ -104,7 +104,7 @@ final class EventSender
 	private String rawUrl = "";
 	private String token = "";
 	private String configProblem;
-	private TrackerEvent carry;
+	private LiveEvent carry;
 	private final Deque<PendingBatch> ready = new ArrayDeque<>();
 	private PendingBatch inFlight;
 	private Pause pause;
@@ -129,14 +129,14 @@ final class EventSender
 			.followSslRedirects(false)
 			.build();
 		this.gson = gson;
-		this.clientInfo = TrackerEvent.data(
-			"plugin", OsrsLiveTrackerPlugin.PLUGIN_ID,
+		this.clientInfo = LiveEvent.data(
+			"plugin", LiveUpdaterPlugin.PLUGIN_ID,
 			"pluginVersion", pluginVersion,
 			"runeliteVersion", runeliteVersion);
-		this.userAgent = OsrsLiveTrackerPlugin.PLUGIN_ID + "/" + pluginVersion;
+		this.userAgent = LiveUpdaterPlugin.PLUGIN_ID + "/" + pluginVersion;
 		this.executor = Executors.newSingleThreadScheduledExecutor(r ->
 		{
-			Thread t = new Thread(r, "osrs-live-tracker-sender");
+			Thread t = new Thread(r, "live-updater-sender");
 			t.setDaemon(true);
 			return t;
 		});
@@ -176,7 +176,7 @@ final class EventSender
 	/**
 	 * Thread safe. Called from the client thread.
 	 */
-	void enqueue(TrackerEvent event)
+	void enqueue(LiveEvent event)
 	{
 		queue.add(event);
 		if (queued.incrementAndGet() > BUFFER_CAP && queue.poll() != null)
@@ -332,7 +332,7 @@ final class EventSender
 		}
 		catch (Exception e)
 		{
-			log.warn("Live tracker sender tick failed", e);
+			log.warn("Live Updater sender tick failed", e);
 		}
 	}
 
@@ -359,11 +359,11 @@ final class EventSender
 
 	private void buildBatches()
 	{
-		List<TrackerEvent> events = new ArrayList<>();
+		List<LiveEvent> events = new ArrayList<>();
 		String hash = null;
 		while (events.size() < MAX_BATCH_EVENTS)
 		{
-			TrackerEvent event = carry != null ? carry : queue.poll();
+			LiveEvent event = carry != null ? carry : queue.poll();
 			if (event == null)
 			{
 				break;
@@ -387,7 +387,7 @@ final class EventSender
 		{
 			return;
 		}
-		for (List<TrackerEvent> part : splitToFit(events, list ->
+		for (List<LiveEvent> part : splitToFit(events, list ->
 			serialize(new PendingBatch(list)).length))
 		{
 			ready.addLast(new PendingBatch(part));
@@ -397,21 +397,21 @@ final class EventSender
 	/**
 	 * Halves a list until each part serialises to at most {@link #MAX_BODY_BYTES}.
 	 */
-	static List<List<TrackerEvent>> splitToFit(List<TrackerEvent> events, ToIntFunction<List<TrackerEvent>> sizer)
+	static List<List<LiveEvent>> splitToFit(List<LiveEvent> events, ToIntFunction<List<LiveEvent>> sizer)
 	{
 		if (events.size() <= 1 || sizer.applyAsInt(events) <= MAX_BODY_BYTES)
 		{
 			return Collections.singletonList(events);
 		}
 		int mid = events.size() / 2;
-		List<List<TrackerEvent>> parts = new ArrayList<>(splitToFit(new ArrayList<>(events.subList(0, mid)), sizer));
+		List<List<LiveEvent>> parts = new ArrayList<>(splitToFit(new ArrayList<>(events.subList(0, mid)), sizer));
 		parts.addAll(splitToFit(new ArrayList<>(events.subList(mid, events.size())), sizer));
 		return parts;
 	}
 
 	private byte[] serialize(PendingBatch batch)
 	{
-		Map<String, Object> payload = TrackerEvent.data(
+		Map<String, Object> payload = LiveEvent.data(
 			"schemaVersion", SCHEMA_VERSION,
 			"batchId", batch.batchId,
 			"sentAt", System.currentTimeMillis(),
@@ -652,7 +652,7 @@ final class EventSender
 				}
 				catch (Exception e)
 				{
-					log.warn("Live tracker sender task failed", e);
+					log.warn("Live Updater sender task failed", e);
 				}
 			});
 			return true;

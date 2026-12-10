@@ -1,4 +1,4 @@
-package com.osrslivetracker;
+package com.liveupdater;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;

@@ -1,4 +1,4 @@
-package com.osrslivetracker;
+package com.liveupdater;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
