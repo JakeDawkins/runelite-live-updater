@@ -13,6 +13,8 @@ The plugin only sends. It never opens a port, never accepts commands from the se
 
 The endpoint must start with `https://`. Plain `http://` is allowed only for `localhost`, `127.0.0.1` and `[::1]`, for local testing.
 
+<img src="docs/images/settings.png" alt="Live Updater settings, showing the Connection section with Send data, Endpoint base URL and API token, and the Data sources section with a switch for each kind of data" width="320">
+
 ## What is sent
 
 Everything goes to the one URL you configure, in the format described in the [receiver API guide](docs/RECEIVER_API.md).
@@ -47,6 +49,8 @@ Raid, clue, chest and pickpocket loot needs RuneLite's built-in **Loot Tracker**
 Turn off **Send data** in the plugin settings, or disable the plugin. Either one stops all requests immediately and discards anything still queued. Nothing is stored on disk apart from your RuneLite settings.
 
 ## Status panel
+
+<img src="docs/images/panel.png" alt="Live Updater side panel showing Status: Sending, the last success time, events sent, duplicates, rejected, dropped and queue depth counts, and a Test connection button" width="320">
 
 The side panel shows:
 
