@@ -105,4 +105,67 @@ public class ChatPatternsTest
 		assertEquals(3_723_000, ChatPatterns.parseTimeMs("1:02:03"));
 		assertEquals(-1, ChatPatterns.parseTimeMs("83"));
 	}
+
+	// matching samples below are the messages used in Dink's tests (github.com/pajlads/DinkPlugin, BSD 2-Clause)
+
+	@Test
+	public void combatTask()
+	{
+		ChatPatterns.CombatTask task = ChatPatterns.combatTask("Congratulations, you've completed an easy combat task: Defence? What Defence?.");
+		assertEquals("EASY", task.getTier());
+		assertEquals("Defence? What Defence?", task.getTask());
+		assertEquals(1, task.getPoints());
+
+		task = ChatPatterns.combatTask("Congratulations, you've completed a hard combat task: I Can't Reach That (3 points).");
+		assertEquals("I Can't Reach That", task.getTask());
+		assertEquals(3, task.getPoints());
+
+		task = ChatPatterns.combatTask("Congratulations, you've completed a grandmaster combat task: Inferno Grandmaster.");
+		assertEquals(6, task.getPoints());
+
+		assertNull(ChatPatterns.combatTask("Congratulations, you've completed a gachi combat task: Swordfight with the homies."));
+		assertNull(ChatPatterns.combatTask("You have completed your task! You killed 31 TzKal-Zuk. You gained 75 xp."));
+	}
+
+	@Test
+	public void diary()
+	{
+		ChatPatterns.Diary diary = ChatPatterns.diary(
+			"Congratulations! You have completed all of the hard tasks in the Karamja area. Speak to Pirate Jackie the Fruit to claim your reward.");
+		assertEquals("Karamja", diary.getArea());
+		assertEquals("HARD", diary.getDifficulty());
+		assertNull(ChatPatterns.diary("Well done! You have completed an easy task in the Karamja area."));
+	}
+
+	@Test
+	public void clue()
+	{
+		ChatPatterns.Clue clue = ChatPatterns.clue("You have completed 1312 medium Treasure Trails.");
+		assertEquals("MEDIUM", clue.getTier());
+		assertEquals(1312, clue.getCount());
+		assertEquals(1, ChatPatterns.clue("You have completed 1 easy Treasure Trail.").getCount());
+		assertNull(ChatPatterns.killCount("You have completed 1312 medium Treasure Trails."));
+	}
+
+	@Test
+	public void slayer()
+	{
+		ChatPatterns.SlayerTask task = ChatPatterns.slayerTask("You have completed your task! You killed 245 Cave Kraken. You gained 62,475 xp.");
+		assertEquals("Cave Kraken", task.getMonster());
+		assertEquals(245, task.getKilled());
+
+		ChatPatterns.SlayerTotal total = ChatPatterns.slayerTotal(
+			"You've completed 1,000 tasks and received 1,000 points, giving you a total of 2,584, return to a Slayer master.");
+		assertEquals(1000, total.getTasksCompleted());
+		assertEquals(Integer.valueOf(1000), total.getPoints());
+
+		total = ChatPatterns.slayerTotal("You've completed 3 tasks. You'll be eligible to earn reward points if you complete tasks from a more advanced Slayer Master.");
+		assertEquals(3, total.getTasksCompleted());
+		assertNull(total.getPoints());
+
+		assertEquals("Cave Kraken", ChatPatterns.slayerBoss(
+			"You are granted an extra reward of 5k Slayer XP for completing your boss task against the Cave Kraken boss."));
+		assertEquals("Barrows brothers", ChatPatterns.slayerBoss(
+			"You are granted an extra reward of 5k Slayer XP for completing your boss task against Barrows brothers."));
+	}
 }

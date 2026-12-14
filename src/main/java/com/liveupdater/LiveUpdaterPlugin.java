@@ -5,10 +5,11 @@ import com.google.inject.Provides;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import javax.inject.Inject;
@@ -59,13 +60,16 @@ import okhttp3.OkHttpClient;
 public class LiveUpdaterPlugin extends Plugin
 {
 	static final String PLUGIN_ID = "live-updater";
-	static final String PLUGIN_VERSION = "1.0.0";
+	static final String PLUGIN_VERSION = "1.1.0";
 
-	private static final int FIRST_SNAPSHOT_DELAY_TICKS = 2;
 	private static final int SNAPSHOT_INTERVAL_TICKS = 3_000;
-	private static final int XP_DRAIN_INTERVAL_TICKS = 8;
 	private static final int KILLER_MEMORY_TICKS = 10;
 	private static final int PET_NAME_WINDOW_TICKS = 2;
+	/**
+	 * Sent within seconds instead of waiting for the regular send. LOOT is added when it is worth at least
+	 * the user's instant loot value.
+	 */
+	private static final Set<String> URGENT_TYPES = Set.of("PET", "COLLECTION_LOG", "KILL_COUNT");
 	private static final String[] ACCOUNT_TYPES = {
 		"NORMAL", "IRONMAN", "ULTIMATE_IRONMAN", "HARDCORE_IRONMAN",
 		"GROUP_IRONMAN", "HARDCORE_GROUP_IRONMAN", "UNRANKED_GROUP_IRONMAN"};
@@ -96,8 +100,8 @@ public class LiveUpdaterPlugin extends Plugin
 	private final XpTracker xpTracker = new XpTracker();
 
 	// client thread state
-	private Session session;
-	private boolean sessionPending;
+	private Login login;
+	private boolean loginPending;
 	private PendingKillCount pendingKc;
 	private ChatPatterns.Duration pendingDuration;
 	private int pendingDurationTick;
@@ -105,26 +109,31 @@ public class LiveUpdaterPlugin extends Plugin
 	private String lastUntradeable;
 	private int lastUntradeableTick;
 	private final List<String> pendingQuests = new ArrayList<>();
+	private PendingSlayer pendingSlayer;
+	private String lastSlayerBoss;
+	private int lastSlayerBossTick;
 	private String lastTargetName;
 	private boolean lastTargetIsPlayer;
 	private int lastTargetTick;
 
+	// read by the side panel on the Swing thread
+	private volatile List<String> pendingXpView = Collections.emptyList();
+
 	/**
-	 * Fields read when a session ends, which may happen off the client thread, are volatile.
+	 * Local state for the current login. Nothing here is sent as an event; the tick counter only times
+	 * chat message pairing and XP batching. Fields read when a login ends, which may happen off the
+	 * client thread, are volatile.
 	 */
-	private static final class Session
+	private static final class Login
 	{
-		private final String id = UUID.randomUUID().toString();
-		private final long startedAt = System.currentTimeMillis();
 		private volatile AccountInfo account;
 		private volatile int tick;
-		private volatile int world;
-		private int nextSnapshotTick = FIRST_SNAPSHOT_DELAY_TICKS;
+		// 0: the first XP batch after login carries a snapshot
+		private int nextSnapshotTick;
 
-		private Session(AccountInfo account, int world)
+		private Login(AccountInfo account)
 		{
 			this.account = account;
-			this.world = world;
 		}
 	}
 
@@ -137,6 +146,20 @@ public class LiveUpdaterPlugin extends Plugin
 		private PendingKillCount(ChatPatterns.KillCount kc, int tick)
 		{
 			this.kc = kc;
+			this.tick = tick;
+		}
+	}
+
+	private static final class PendingSlayer
+	{
+		private final String monster;
+		private final int killed;
+		private final int tick;
+
+		private PendingSlayer(String monster, int killed, int tick)
+		{
+			this.monster = monster;
+			this.killed = killed;
 			this.tick = tick;
 		}
 	}
@@ -167,7 +190,13 @@ public class LiveUpdaterPlugin extends Plugin
 		sender.updateConfig(config.syncEnabled(), config.endpointUrl(), config.apiToken());
 		sender.start();
 
-		LiveUpdaterPanel panel = new LiveUpdaterPanel(sender::testConnection);
+		sender.setBeforeSend(done -> clientThread.invoke(() ->
+		{
+			drainXp();
+			done.run();
+		}));
+
+		LiveUpdaterPanel panel = new LiveUpdaterPanel(sender::testConnection, this::syncNow, () -> pendingXpView);
 		sender.setStatusListener(status -> SwingUtilities.invokeLater(() -> panel.update(status)));
 		BufferedImage icon = ImageUtil.loadImageResource(getClass(), "icon.png");
 		navButton = NavigationButton.builder()
@@ -182,7 +211,7 @@ public class LiveUpdaterPlugin extends Plugin
 		{
 			if (client.getGameState() == GameState.LOGGED_IN && capturing())
 			{
-				sessionPending = true;
+				loginPending = true;
 			}
 		});
 	}
@@ -192,15 +221,16 @@ public class LiveUpdaterPlugin extends Plugin
 	{
 		try
 		{
-			endSession("PLUGIN_DISABLED");
+			endLogin();
 		}
 		catch (RuntimeException e)
 		{
 			// the event bus has already unregistered us; a rare overlap with a handler must not block shutdown
-			log.debug("Could not queue SESSION_END on shutdown", e);
+			log.debug("Could not queue held events on shutdown", e);
 		}
-		session = null;
-		sessionPending = false;
+		login = null;
+		loginPending = false;
+		pendingXpView = Collections.emptyList();
 		clientToolbar.removeNavigation(navButton);
 		sender.stop();
 	}
@@ -208,7 +238,7 @@ public class LiveUpdaterPlugin extends Plugin
 	@Subscribe
 	public void onClientShutdown(ClientShutdown event)
 	{
-		endSession("CLIENT_SHUTDOWN");
+		endLogin();
 		CompletableFuture<Void> flush = sender.flushNow().completeOnTimeout(null, 3, TimeUnit.SECONDS);
 		event.waitFor(flush);
 	}
@@ -225,16 +255,30 @@ public class LiveUpdaterPlugin extends Plugin
 		{
 			if (!capturing())
 			{
-				// sync is off: drop the session without queueing anything
-				session = null;
-				sessionPending = false;
+				// sync is off: forget the login without queueing anything
+				login = null;
+				loginPending = false;
 				clearPendingChat();
+				xpTracker.reset();
+				pendingXpView = Collections.emptyList();
 			}
-			else if (session == null && client.getGameState() == GameState.LOGGED_IN)
+			else if (login == null && client.getGameState() == GameState.LOGGED_IN)
 			{
-				sessionPending = true;
+				loginPending = true;
+			}
+			else
+			{
+				updatePendingXpView();
 			}
 		});
+	}
+
+	/**
+	 * Called from the side panel's Sync now button. The sender queues held XP through the before-send hook.
+	 */
+	private void syncNow()
+	{
+		sender.syncNow();
 	}
 
 	private boolean capturing()
@@ -242,7 +286,7 @@ public class LiveUpdaterPlugin extends Plugin
 		return config.syncEnabled() && EventSender.parseEndpoint(config.endpointUrl()) != null;
 	}
 
-	// ---- session lifecycle ----
+	// ---- login lifecycle (local only; no login, logout or world events are sent) ----
 
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
@@ -250,27 +294,22 @@ public class LiveUpdaterPlugin extends Plugin
 		switch (event.getGameState())
 		{
 			case LOGGED_IN:
-				if (session == null && capturing())
+				if (login == null && capturing())
 				{
-					sessionPending = true;
+					loginPending = true;
 				}
 				break;
 			case LOGIN_SCREEN:
-				endSession("LOGOUT");
-				sessionPending = false;
-				break;
-			case HOPPING:
-				endSession("HOP");
-				break;
-			case CONNECTION_LOST:
-				endSession("DISCONNECT");
+				endLogin();
+				loginPending = false;
 				break;
 			default:
+				// world hops and brief disconnects keep the same login state
 				break;
 		}
 	}
 
-	private void tryStartSession()
+	private void tryStartLogin()
 	{
 		long hash = client.getAccountHash();
 		Player local = client.getLocalPlayer();
@@ -278,8 +317,8 @@ public class LiveUpdaterPlugin extends Plugin
 		{
 			return;
 		}
-		sessionPending = false;
-		session = new Session(new AccountInfo(Long.toString(hash), local.getName(), accountType()), client.getWorld());
+		loginPending = false;
+		login = new Login(new AccountInfo(AccountInfo.idFor(hash), local.getName(), accountType()));
 		clearPendingChat();
 		xpTracker.reset();
 		for (Skill skill : trackedSkills())
@@ -290,22 +329,21 @@ public class LiveUpdaterPlugin extends Plugin
 				xpTracker.seed(skill, xp, client.getRealSkillLevel(skill));
 			}
 		}
-		emit("SESSION_START", LiveEvent.data());
+		updatePendingXpView();
 	}
 
-	private void endSession(String reason)
+	/**
+	 * Queues anything still held (XP, a kill count waiting for its time, a pet waiting for its name).
+	 */
+	private void endLogin()
 	{
-		Session ending = session;
-		if (ending == null)
+		if (login == null)
 		{
 			return;
 		}
 		drainXp();
 		flushPendingChat(true);
-		emit("SESSION_END", LiveEvent.data(
-			"reason", reason,
-			"durationMs", System.currentTimeMillis() - ending.startedAt));
-		session = null;
+		login = null;
 	}
 
 	private String accountType()
@@ -333,44 +371,41 @@ public class LiveUpdaterPlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick tick)
 	{
-		if (sessionPending)
+		if (loginPending)
 		{
-			tryStartSession();
+			tryStartLogin();
 		}
-		Session s = session;
+		Login s = login;
 		if (s == null)
 		{
 			return;
 		}
 		s.tick++;
-		s.world = client.getWorld();
 
 		Player local = client.getLocalPlayer();
 		Actor target = local == null ? null : local.getInteracting();
 		if (target != null && target.getName() != null)
 		{
-			lastTargetName = Text.removeTags(target.getName());
 			lastTargetIsPlayer = target instanceof Player;
+			// other players' names are never kept
+			lastTargetName = lastTargetIsPlayer ? null : Text.removeTags(target.getName());
 			lastTargetTick = s.tick;
 		}
 
-		if (s.tick >= s.nextSnapshotTick)
+		if (config.sendXp() && xpTracker.isDue(s.tick))
 		{
-			takeSnapshot(s);
-		}
-		if (s.tick % XP_DRAIN_INTERVAL_TICKS == 0)
-		{
-			drainXp();
+			// XP stays held until the request actually goes out, then is queued by the before-send hook
+			sender.requestSend();
 		}
 		flushPendingChat(false);
 		flushPendingQuests();
 	}
 
-	private void takeSnapshot(Session s)
+	private void takeSnapshot(Login s)
 	{
 		if (client.getSkillExperience(Skill.HITPOINTS) <= 0)
 		{
-			// skills not loaded yet; try again next tick
+			// skills not loaded yet; try again with the next batch
 			return;
 		}
 		s.nextSnapshotTick = s.tick + SNAPSHOT_INTERVAL_TICKS;
@@ -379,7 +414,7 @@ public class LiveUpdaterPlugin extends Plugin
 		AccountInfo account = s.account;
 		if (local != null && local.getName() != null && !local.getName().equals(account.getRsn()))
 		{
-			s.account = new AccountInfo(account.getAccountHash(), local.getName(), account.getAccountType());
+			s.account = new AccountInfo(account.getAccountId(), local.getName(), account.getAccountType());
 		}
 
 		if (!config.sendSnapshots())
@@ -396,7 +431,7 @@ public class LiveUpdaterPlugin extends Plugin
 		emit("STATS_SNAPSHOT", LiveEvent.data(
 			"totalXp", client.getOverallExperience(),
 			"totalLevel", client.getTotalLevel(),
-			"skills", skills));
+			"skills", skills), "Stat snapshot (total level " + client.getTotalLevel() + ")");
 	}
 
 	// ---- XP and levels ----
@@ -404,11 +439,12 @@ public class LiveUpdaterPlugin extends Plugin
 	@Subscribe
 	public void onStatChanged(StatChanged event)
 	{
-		if (session == null || "OVERALL".equals(event.getSkill().name()))
+		Login s = login;
+		if (s == null || "OVERALL".equals(event.getSkill().name()))
 		{
 			return;
 		}
-		XpTracker.LevelUp levelUp = xpTracker.onStatChanged(event.getSkill(), event.getXp(), event.getLevel());
+		XpTracker.LevelUp levelUp = xpTracker.onStatChanged(event.getSkill(), event.getXp(), event.getLevel(), s.tick);
 		if (levelUp != null && config.sendLevels())
 		{
 			emit("LEVEL", LiveEvent.data(
@@ -416,13 +452,25 @@ public class LiveUpdaterPlugin extends Plugin
 				"previousLevel", levelUp.getPreviousLevel(),
 				"level", levelUp.getLevel(),
 				"xp", levelUp.getXp(),
-				"totalLevel", client.getTotalLevel()));
+				"totalLevel", client.getTotalLevel()),
+				"Level " + levelUp.getLevel() + " " + levelUp.getSkill().getName());
 		}
+		updatePendingXpView();
 	}
 
+	/**
+	 * Queues held XP gains as one XP event per skill. Stat snapshots ride along with XP batches (the first
+	 * after login, then one at most every 30 minutes) so they never reveal when the player logged in.
+	 */
 	private void drainXp()
 	{
 		List<XpTracker.Gain> gains = xpTracker.drain();
+		pendingXpView = Collections.emptyList();
+		Login s = login;
+		if (!gains.isEmpty() && s != null && s.tick >= s.nextSnapshotTick)
+		{
+			takeSnapshot(s);
+		}
 		if (!config.sendXp())
 		{
 			return;
@@ -433,8 +481,29 @@ public class LiveUpdaterPlugin extends Plugin
 				"skill", gain.getSkill().name(),
 				"gained", gain.getGained(),
 				"xp", gain.getXp(),
-				"level", gain.getLevel()));
+				"level", gain.getLevel()),
+				xpLine(gain));
 		}
+	}
+
+	private void updatePendingXpView()
+	{
+		if (login == null || !config.sendXp())
+		{
+			pendingXpView = Collections.emptyList();
+			return;
+		}
+		List<String> lines = new ArrayList<>();
+		for (XpTracker.Gain gain : xpTracker.peek())
+		{
+			lines.add(xpLine(gain));
+		}
+		pendingXpView = Collections.unmodifiableList(lines);
+	}
+
+	private static String xpLine(XpTracker.Gain gain)
+	{
+		return String.format("%s +%,d XP", gain.getSkill().getName(), gain.getGained());
 	}
 
 	// ---- loot ----
@@ -471,7 +540,7 @@ public class LiveUpdaterPlugin extends Plugin
 
 	private void emitLoot(Map<String, Object> source, Collection<ItemStack> stacks)
 	{
-		if (session == null || !config.sendLoot() || stacks == null || stacks.isEmpty())
+		if (login == null || !config.sendLoot() || stacks == null || stacks.isEmpty())
 		{
 			return;
 		}
@@ -505,7 +574,9 @@ public class LiveUpdaterPlugin extends Plugin
 		{
 			return;
 		}
-		emit("LOOT", LiveEvent.data("source", source, "items", items, "totalGePrice", total));
+		emit("LOOT", LiveEvent.data("source", source, "items", items, "totalGePrice", total),
+			String.format("Loot from %s (%,d gp)", source.get("name"), total),
+			total >= config.instantLootValue());
 	}
 
 	// ---- chat based events ----
@@ -513,9 +584,24 @@ public class LiveUpdaterPlugin extends Plugin
 	@Subscribe
 	public void onChatMessage(ChatMessage event)
 	{
-		Session s = session;
+		Login s = login;
 		ChatMessageType type = event.getType();
-		if (s == null || (type != ChatMessageType.GAMEMESSAGE && type != ChatMessageType.SPAM))
+		if (s == null)
+		{
+			return;
+		}
+		if (type == ChatMessageType.MESBOX)
+		{
+			// diary completions arrive as a message box
+			ChatPatterns.Diary diary = ChatPatterns.diary(Text.removeTags(event.getMessage()));
+			if (diary != null && config.sendDiaries())
+			{
+				emit("ACHIEVEMENT_DIARY", LiveEvent.data("area", diary.getArea(), "difficulty", diary.getDifficulty()),
+					"Diary: " + diary.getArea() + " " + diary.getDifficulty().toLowerCase());
+			}
+			return;
+		}
+		if (type != ChatMessageType.GAMEMESSAGE && type != ChatMessageType.SPAM)
 		{
 			return;
 		}
@@ -562,7 +648,8 @@ public class LiveUpdaterPlugin extends Plugin
 		{
 			if (config.sendCollectionLog())
 			{
-				emit("COLLECTION_LOG", LiveEvent.data("itemName", collectionItem, "itemId", resolveItemId(collectionItem)));
+				emit("COLLECTION_LOG", LiveEvent.data("itemName", collectionItem, "itemId", resolveItemId(collectionItem)),
+					"Collection log: " + collectionItem);
 			}
 			return;
 		}
@@ -594,6 +681,61 @@ public class LiveUpdaterPlugin extends Plugin
 			return;
 		}
 
+		ChatPatterns.CombatTask combatTask = ChatPatterns.combatTask(message);
+		if (combatTask != null)
+		{
+			if (config.sendCombatAchievements())
+			{
+				emit("COMBAT_ACHIEVEMENT", LiveEvent.data(
+					"tier", combatTask.getTier(),
+					"task", combatTask.getTask(),
+					"points", combatTask.getPoints()),
+					"Combat task: " + combatTask.getTask());
+			}
+			return;
+		}
+
+		ChatPatterns.Clue clue = ChatPatterns.clue(message);
+		if (clue != null)
+		{
+			if (config.sendClues())
+			{
+				emit("CLUE", LiveEvent.data("tier", clue.getTier(), "count", clue.getCount()),
+					String.format("Clue: %s (%,d done)", clue.getTier().toLowerCase(), clue.getCount()));
+			}
+			return;
+		}
+
+		String slayerBoss = ChatPatterns.slayerBoss(message);
+		if (slayerBoss != null)
+		{
+			lastSlayerBoss = slayerBoss;
+			lastSlayerBossTick = s.tick;
+			return;
+		}
+
+		ChatPatterns.SlayerTask slayerTask = ChatPatterns.slayerTask(message);
+		if (slayerTask != null)
+		{
+			if (pendingSlayer != null)
+			{
+				emitSlayer(pendingSlayer, null);
+			}
+			// a boss task's message says "Bosses"; the boss bonus message just before names it
+			boolean boss = lastSlayerBoss != null && s.tick - lastSlayerBossTick <= PET_NAME_WINDOW_TICKS;
+			pendingSlayer = new PendingSlayer(boss ? lastSlayerBoss : slayerTask.getMonster(), slayerTask.getKilled(), s.tick);
+			lastSlayerBoss = null;
+			return;
+		}
+
+		ChatPatterns.SlayerTotal slayerTotal = pendingSlayer == null ? null : ChatPatterns.slayerTotal(message);
+		if (slayerTotal != null)
+		{
+			emitSlayer(pendingSlayer, slayerTotal);
+			pendingSlayer = null;
+			return;
+		}
+
 		String quest = ChatPatterns.questCompleted(message);
 		if (quest != null && config.sendQuests())
 		{
@@ -616,7 +758,7 @@ public class LiveUpdaterPlugin extends Plugin
 
 	private void flushPendingChat(boolean force)
 	{
-		Session s = session;
+		Login s = login;
 		int tick = s == null ? Integer.MAX_VALUE : s.tick;
 		if (pendingKc != null && (force || tick > pendingKc.tick + 1))
 		{
@@ -627,6 +769,12 @@ public class LiveUpdaterPlugin extends Plugin
 		{
 			emitPet(pendingPet);
 			pendingPet = null;
+		}
+		if (pendingSlayer != null && (force || tick > pendingSlayer.tick + PET_NAME_WINDOW_TICKS))
+		{
+			// the task count message never came; send what we have
+			emitSlayer(pendingSlayer, null);
+			pendingSlayer = null;
 		}
 	}
 
@@ -639,7 +787,7 @@ public class LiveUpdaterPlugin extends Plugin
 		int questPoints = client.getVarpValue(VarPlayerID.QP);
 		for (String quest : pendingQuests)
 		{
-			emit("QUEST", LiveEvent.data("name", quest, "questPoints", questPoints));
+			emit("QUEST", LiveEvent.data("name", quest, "questPoints", questPoints), "Quest: " + quest);
 		}
 		pendingQuests.clear();
 	}
@@ -651,7 +799,10 @@ public class LiveUpdaterPlugin extends Plugin
 		pendingPet = null;
 		lastUntradeable = null;
 		pendingQuests.clear();
+		pendingSlayer = null;
+		lastSlayerBoss = null;
 		lastTargetName = null;
+		lastTargetTick = 0;
 	}
 
 	private void emitKillCount(PendingKillCount p)
@@ -665,7 +816,22 @@ public class LiveUpdaterPlugin extends Plugin
 			"name", p.kc.getName(),
 			"count", p.kc.getCount(),
 			"timeMs", d == null ? null : d.getTimeMs(),
-			"personalBest", d == null ? null : d.isPersonalBest()));
+			"personalBest", d == null ? null : d.isPersonalBest()),
+			String.format("Kill count: %s %,d", p.kc.getName(), p.kc.getCount()));
+	}
+
+	private void emitSlayer(PendingSlayer p, ChatPatterns.SlayerTotal total)
+	{
+		if (!config.sendSlayerTasks())
+		{
+			return;
+		}
+		emit("SLAYER_TASK", LiveEvent.data(
+			"monster", p.monster,
+			"killed", p.killed,
+			"tasksCompleted", total == null ? null : total.getTasksCompleted(),
+			"points", total == null ? null : total.getPoints()),
+			String.format("Slayer task: %,d %s", p.killed, p.monster));
 	}
 
 	private void emitPet(PendingPet p)
@@ -677,7 +843,8 @@ public class LiveUpdaterPlugin extends Plugin
 		emit("PET", LiveEvent.data(
 			"name", p.name,
 			"duplicate", p.pet.isDuplicate(),
-			"backpack", p.pet.isBackpack()));
+			"backpack", p.pet.isBackpack()),
+			p.name == null ? "Pet" : "Pet: " + p.name);
 	}
 
 	// ---- deaths ----
@@ -685,27 +852,35 @@ public class LiveUpdaterPlugin extends Plugin
 	@Subscribe
 	public void onActorDeath(ActorDeath event)
 	{
-		Session s = session;
+		Login s = login;
 		if (s == null || event.getActor() != client.getLocalPlayer() || !config.sendDeaths())
 		{
 			return;
 		}
-		boolean hasKiller = lastTargetName != null && s.tick - lastTargetTick <= KILLER_MEMORY_TICKS;
-		Map<String, Object> killer = hasKiller
-			? LiveEvent.data("kind", lastTargetIsPlayer ? "PLAYER" : "NPC", "name", lastTargetName)
-			: null;
-		emit("DEATH", LiveEvent.data("killer", killer, "pvp", hasKiller && lastTargetIsPlayer));
+		boolean hasKiller = lastTargetTick > 0 && s.tick - lastTargetTick <= KILLER_MEMORY_TICKS;
+		boolean pvp = hasKiller && lastTargetIsPlayer;
+		// for PvP only the kind is sent, never the other player's name
+		Map<String, Object> killer = !hasKiller ? null
+			: pvp ? LiveEvent.data("kind", "PLAYER")
+			: LiveEvent.data("kind", "NPC", "name", lastTargetName);
+		emit("DEATH", LiveEvent.data("killer", killer, "pvp", pvp),
+			pvp ? "Death (PvP)" : hasKiller ? "Death to " + lastTargetName : "Death");
 	}
 
 	// ---- queueing ----
 
-	private void emit(String type, Map<String, Object> data)
+	private void emit(String type, Map<String, Object> data, String summary)
 	{
-		Session s = session;
+		emit(type, data, summary, URGENT_TYPES.contains(type));
+	}
+
+	private void emit(String type, Map<String, Object> data, String summary, boolean urgent)
+	{
+		Login s = login;
 		if (s == null || sender == null)
 		{
 			return;
 		}
-		sender.enqueue(new LiveEvent(type, System.currentTimeMillis(), s.tick, s.id, s.world, data, s.account));
+		sender.enqueue(new LiveEvent(type, System.currentTimeMillis(), data, s.account, summary, urgent));
 	}
 }

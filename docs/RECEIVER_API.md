@@ -1,8 +1,10 @@
-# Receiver API guide (ingest contract v1)
+# Receiver API guide (ingest contract v2)
 
 This is everything a server needs to accept data from the Live Updater RuneLite plugin. It covers what the plugin sends, what it guarantees, what your receiver must do, and an example request and response for every event type.
 
-The plugin is a one-way reporter. It POSTs batches of events to one base URL the user configures. It reads only the HTTP status, the `Retry-After` header and the counts in a `202` body. Nothing in a response changes what the plugin does beyond the retry and pause rules below.
+Plugin 1.1.0 sends schema version 2. See [Changes from v1](#changes-from-v1) if you built a receiver for 1.0.0.
+
+The plugin is a one-way reporter. It POSTs batches of events to one base URL the user configures. It reads only the HTTP status, the `Retry-After` header, the counts in a `202` body and the `label` in a ping reply. Nothing in a response changes what the plugin does beyond the retry and pause rules below.
 
 ## Contents
 
@@ -16,6 +18,7 @@ The plugin is a one-way reporter. It POSTs batches of events to one base URL the
 8. [What your receiver must guarantee](#what-your-receiver-must-guarantee)
 9. [Full example exchange](#full-example-exchange)
 10. [Testing your receiver](#testing-your-receiver)
+11. [Changes from v1](#changes-from-v1)
 
 ## Endpoints
 
@@ -38,8 +41,8 @@ Do not redirect. The plugin does not follow redirects, because following a redir
 | `Content-Type` | `POST` | `application/json` (exactly; no charset parameter). The body is UTF-8. |
 | `Content-Encoding` | `POST`, when the JSON is over 1 KB | `gzip`. Smaller bodies are sent uncompressed. Accept both. |
 | `Idempotency-Key` | `POST` | The batch's `batchId`. |
-| `X-Schema-Version` | both | `1` |
-| `User-Agent` | both | `RuneLite/<runelite version>-<commit> live-updater/<plugin version>`, for example `RuneLite/1.13.10-1a2b3c4 live-updater/1.0.0`. RuneLite prepends its own product token to every request, so match on the substring `live-updater/`, not the whole header. |
+| `X-Schema-Version` | both | `2` |
+| `User-Agent` | both | `RuneLite/<runelite version>-<commit> live-updater/<plugin version>`, for example `RuneLite/1.13.10-1a2b3c4 live-updater/1.1.0`. RuneLite prepends its own product token to every request, so match on the substring `live-updater/`, not the whole header. |
 
 The token is opaque to the plugin. It is stored as a RuneLite secret and is never logged.
 
@@ -49,16 +52,16 @@ Every `POST /v1/events` body is one batch from one game account. All timestamps 
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "batchId": "9b2f6c1e-4a7d-4f3b-8e21-0c5d7a9e1f42",
   "sentAt": 1765370012345,
   "client": {
     "plugin": "live-updater",
-    "pluginVersion": "1.0.0",
+    "pluginVersion": "1.1.0",
     "runeliteVersion": "1.13.10"
   },
   "account": {
-    "accountHash": "-4711237890123456789",
+    "accountId": "728b7fb0e862b8ee93a3a5bee519b0a31abc4f852465f1d334908006960f8995",
     "rsn": "Zezima",
     "accountType": "NORMAL"
   },
@@ -68,13 +71,13 @@ Every `POST /v1/events` body is one batch from one game account. All timestamps 
 
 | Field | Type | Always sent | Notes |
 |---|---|---|---|
-| `schemaVersion` | integer | yes | `1` |
+| `schemaVersion` | integer | yes | `2` |
 | `batchId` | string, UUID v4 | yes | Same value as `Idempotency-Key`. Stable across retries of the same batch. A batch split after a `413` gets new `batchId`s. |
 | `sentAt` | integer (ms) | yes | Client clock when this attempt was serialised. Changes on each retry. Compare with `occurredAt` to estimate clock skew. |
 | `client.plugin` | string | yes | Always `live-updater` |
 | `client.pluginVersion` | string | yes | Semver |
 | `client.runeliteVersion` | string | yes | Informational |
-| `account.accountHash` | string | yes | RuneLite's account hash: a signed 64-bit integer as a decimal string. It is the stable account identity and survives name changes. Parse it as a 64-bit integer or keep it as a string; never as a JavaScript number. |
+| `account.accountId` | string | yes | 64 lowercase hex characters: SHA-256 of `live-updater:` followed by RuneLite's account hash as a decimal string. It is the stable account identity and survives name changes. It is one-way, so the raw account hash is never sent, and it does not match IDs other plugins derive from the same hash. |
 | `account.rsn` | string | yes | Display name. It is the newest name among the batch's events, so it can change between batches. |
 | `account.accountType` | enum | yes | `NORMAL`, `IRONMAN`, `ULTIMATE_IRONMAN`, `HARDCORE_IRONMAN`, `GROUP_IRONMAN`, `HARDCORE_GROUP_IRONMAN`, `UNRANKED_GROUP_IRONMAN` |
 | `events` | array | yes | 1 to 500 events of any mix of types, all for `account` |
@@ -86,9 +89,6 @@ Every `POST /v1/events` body is one batch from one game account. All timestamps 
   "eventId": "3c1d8e2a-7f5b-4c9e-a1d0-6b2e8f4a9c37",
   "type": "XP",
   "occurredAt": 1765370001200,
-  "tick": 48,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": {}
 }
 ```
@@ -97,11 +97,10 @@ Every `POST /v1/events` body is one batch from one game account. All timestamps 
 |---|---|---|---|
 | `eventId` | string, UUID v4 | yes | Globally unique. The deduplication key. Never changes on retry or split. |
 | `type` | enum | yes | See below. |
-| `occurredAt` | integer (ms) | yes | Client clock when the plugin recorded the event. For `XP` this is when the coalesced gain was flushed, up to about 5 s after the last XP drop in it. |
-| `tick` | integer | yes | Game ticks since the session started (`SESSION_START` is tick 0). One tick is 0.6 s. Orders events within a session more reliably than `occurredAt`. |
-| `sessionId` | string, UUID v4 | yes | New on every login and every world hop. |
-| `world` | integer | yes | World number at the time of the event. |
-| `data` | object | yes | Type-specific fields. `{}` for `SESSION_START`. |
+| `occurredAt` | integer (ms) | yes | Client clock when the plugin recorded the event. For `XP` this is when the held gains were queued, just before the request that carries them. |
+| `data` | object | yes | Type-specific fields |
+
+There is no session, login, logout, world or location information in any event.
 
 ### Item object
 
@@ -127,33 +126,23 @@ Each example shows a complete event. Every one of them would sit inside a batch'
 
 | Type | Sent when | User toggle |
 |---|---|---|
-| `SESSION_START` | The player is logged in and the account hash and name are available | always on |
-| `STATS_SNAPSHOT` | 2 ticks after `SESSION_START`, then every 3,000 ticks (30 min) | Stat snapshots |
-| `XP` | XP rose in a skill; gains are coalesced per skill and flushed about every 5 s | XP drops |
+| `STATS_SNAPSHOT` | Queued just before the first `XP` batch after login, then before the first `XP` batch at least 3,000 ticks (30 min) after the previous snapshot. It is never sent on its own, so it does not reveal login times. | Stat snapshots |
+| `XP` | XP gains are held per skill and queued just before the next request goes out, so every request carries all held XP, one event per skill. Reaching 1,000 XP across all skills, or 1 minute after the first held gain, triggers a regular request (still at least 30 s after the previous one). Logging out also queues them. | XP gains |
 | `LEVEL` | A skill's real (unboosted) level rose | Level ups |
-| `LOOT` | Loot from an NPC, a PvP kill, an activity, a clue, a chest or pickpocketing | Loot, plus a minimum value |
+| `LOOT` | Loot from an NPC, a PvP kill, an activity, a clue, a chest or pickpocketing | Loot, plus a minimum value and an instant-send value |
 | `KILL_COUNT` | The game reports a boss or activity count | Kill counts |
 | `COLLECTION_LOG` | The game reports a new collection log item | Collection log |
 | `PET` | A pet drop message appears | Pets |
 | `QUEST` | A quest completion message appears | Quests |
 | `DEATH` | The local player dies | Deaths |
-| `SESSION_END` | Logout, world hop, disconnect, plugin disabled or client shutdown | always on |
+| `COMBAT_ACHIEVEMENT` | The game reports a completed combat achievement task | Combat achievements |
+| `ACHIEVEMENT_DIARY` | The game reports a completed diary tier | Achievement diaries |
+| `SLAYER_TASK` | The game reports a completed Slayer task | Slayer tasks |
+| `CLUE` | The game reports a completed clue scroll | Clue completions |
+
+Only `XP`, `LEVEL` and `KILL_COUNT` are on by default; the user turns on the others.
 
 Because of the toggles and the loot minimum, never assume you see every event of a type.
-
-### SESSION_START
-
-```json
-{
-  "eventId": "0f4c1b7e-2d0a-4b8e-9a41-5c3e7d2f1a90",
-  "type": "SESSION_START",
-  "occurredAt": 1765370000000,
-  "tick": 0,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
-  "data": {}
-}
-```
 
 ### STATS_SNAPSHOT
 
@@ -164,9 +153,6 @@ Full current state. Use it to backfill or correct totals. `skills` holds every s
   "eventId": "6a2e9f13-8b4c-4d0e-a7f2-1e5b3c9d8a64",
   "type": "STATS_SNAPSHOT",
   "occurredAt": 1765370001200,
-  "tick": 2,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": {
     "totalXp": 245000000,
     "totalLevel": 2180,
@@ -193,9 +179,6 @@ Full current state. Use it to backfill or correct totals. `skills` holds every s
   "eventId": "3c1d8e2a-7f5b-4c9e-a1d0-6b2e8f4a9c37",
   "type": "XP",
   "occurredAt": 1765370060000,
-  "tick": 100,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": { "skill": "SLAYER", "gained": 1254, "xp": 9101254, "level": 95 }
 }
 ```
@@ -203,7 +186,7 @@ Full current state. Use it to backfill or correct totals. `skills` holds every s
 | Field | Type | Notes |
 |---|---|---|
 | `skill` | string | Skill name |
-| `gained` | integer | XP gained since the previous `XP` event for this skill in this session. Always > 0. |
+| `gained` | integer | XP gained in this skill since the previous `XP` event for it. Always > 0. |
 | `xp` | integer | Total XP in the skill after the gain. Authoritative. |
 | `level` | integer | Real level after the gain |
 
@@ -216,9 +199,6 @@ Treat `xp` as the source of truth and `gained` as a hint. Keep the highest `xp` 
   "eventId": "b81f0c2d-5e6a-4f7b-9c3d-2a1e8f6b4d05",
   "type": "LEVEL",
   "occurredAt": 1765370061200,
-  "tick": 102,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": { "skill": "SLAYER", "previousLevel": 95, "level": 96, "xp": 9684577, "totalLevel": 2181 }
 }
 ```
@@ -234,9 +214,6 @@ NPC drop:
   "eventId": "d4e5f6a7-b8c9-4d0e-8f1a-2b3c4d5e6f70",
   "type": "LOOT",
   "occurredAt": 1765370120000,
-  "tick": 200,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": {
     "source": { "kind": "NPC", "name": "Vorkath", "id": 8061, "combatLevel": 732 },
     "items": [
@@ -286,9 +263,6 @@ PvP loot never names the opponent:
   "eventId": "e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b",
   "type": "KILL_COUNT",
   "occurredAt": 1765370121200,
-  "tick": 202,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": { "name": "Vorkath", "count": 412, "timeMs": 61200, "personalBest": false }
 }
 ```
@@ -309,9 +283,6 @@ The event is held for one tick so the duration message can be attached, which ma
   "eventId": "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f",
   "type": "COLLECTION_LOG",
   "occurredAt": 1765370122400,
-  "tick": 204,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": { "itemName": "Jar of decay", "itemId": 22106 }
 }
 ```
@@ -330,9 +301,6 @@ The plugin does not send `completed` or `total`. It only sees the chat message, 
   "eventId": "a9b8c7d6-e5f4-4a3b-9c2d-1e0f9a8b7c6d",
   "type": "PET",
   "occurredAt": 1765370123600,
-  "tick": 206,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": { "name": "Vorki", "duplicate": false, "backpack": false }
 }
 ```
@@ -350,9 +318,6 @@ The plugin does not send `completed` or `total`. It only sees the chat message, 
   "eventId": "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f",
   "type": "QUEST",
   "occurredAt": 1765370124800,
-  "tick": 208,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": { "name": "Dragon Slayer II", "questPoints": 312 }
 }
 ```
@@ -366,9 +331,6 @@ The plugin does not send `completed` or `total`. It only sees the chat message, 
   "eventId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
   "type": "DEATH",
   "occurredAt": 1765370126000,
-  "tick": 210,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
   "data": { "killer": { "kind": "NPC", "name": "Vorkath" }, "pvp": false }
 }
 ```
@@ -376,28 +338,79 @@ The plugin does not send `completed` or `total`. It only sees the chat message, 
 | Field | Type | Always sent | Notes |
 |---|---|---|---|
 | `killer.kind` | enum | with `killer` | `NPC` or `PLAYER` |
-| `killer.name` | string | with `killer` | The actor the player was interacting with in the last 10 ticks. A player name appears here only for PvP deaths. |
+| `killer.name` | string | `NPC` only | The NPC the player was interacting with in the last 10 ticks. Never sent for `PLAYER`: other players' names are never sent. |
 | `pvp` | boolean | yes | `true` when the killer is a player |
 
 `killer` is missing when the player was not interacting with anything in the last 10 ticks. No location or item data is sent.
 
-### SESSION_END
+PvP death:
+
+```json
+{ "data": { "killer": { "kind": "PLAYER" }, "pvp": true } }
+```
+
+### COMBAT_ACHIEVEMENT
 
 ```json
 {
-  "eventId": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a",
-  "type": "SESSION_END",
-  "occurredAt": 1765375400000,
-  "tick": 9000,
-  "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-  "world": 420,
-  "data": { "reason": "LOGOUT", "durationMs": 5400000 }
+  "eventId": "7b6a5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d",
+  "type": "COMBAT_ACHIEVEMENT",
+  "occurredAt": 1765370127200,
+  "data": { "tier": "HARD", "task": "I Can't Reach That", "points": 3 }
 }
 ```
 
-`reason` is `LOGOUT`, `HOP`, `DISCONNECT`, `PLUGIN_DISABLED` or `CLIENT_SHUTDOWN`. After `HOP` the next `SESSION_START` follows with a new `sessionId`.
+| Field | Type | Notes |
+|---|---|---|
+| `tier` | enum | `EASY`, `MEDIUM`, `HARD`, `ELITE`, `MASTER`, `GRANDMASTER` |
+| `task` | string | Task name as the game words it |
+| `points` | integer | Points for the task, from its tier: 1 for easy up to 6 for grandmaster |
 
-A session can end without this event: the client crashed, the final flush on shutdown did not finish within 3 s, or the user turned "Send data" off mid-session (the plugin then sends nothing more at all). Close sessions that have had no events for 15 minutes.
+The plugin does not read your total points. It only sees the chat message.
+
+### ACHIEVEMENT_DIARY
+
+```json
+{
+  "eventId": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+  "type": "ACHIEVEMENT_DIARY",
+  "occurredAt": 1765370128400,
+  "data": { "area": "Karamja", "difficulty": "HARD" }
+}
+```
+
+`difficulty` is `EASY`, `MEDIUM`, `HARD` or `ELITE`. Taken from the message box the game shows when a tier is complete.
+
+### SLAYER_TASK
+
+```json
+{
+  "eventId": "8d9e0f1a-2b3c-4d5e-8f6a-7b8c9d0e1f2a",
+  "type": "SLAYER_TASK",
+  "occurredAt": 1765370129600,
+  "data": { "monster": "Cave Kraken", "killed": 245, "tasksCompleted": 1000, "points": 1000 }
+}
+```
+
+| Field | Type | Always sent | Notes |
+|---|---|---|---|
+| `monster` | string | yes | As the game words it. For a boss task, the boss name. |
+| `killed` | integer | yes | Kills on this task |
+| `tasksCompleted` | integer | no | Your total completed tasks, from the message that follows. Missing if that message does not arrive within 2 ticks. |
+| `points` | integer | no | Points received for this task. Missing when the game gives none. |
+
+### CLUE
+
+```json
+{
+  "eventId": "4f5a6b7c-8d9e-4f0a-8b1c-2d3e4f5a6b7c",
+  "type": "CLUE",
+  "occurredAt": 1765370130800,
+  "data": { "tier": "MEDIUM", "count": 1312 }
+}
+```
+
+`tier` is the game's word in upper case (`BEGINNER`, `EASY`, `MEDIUM`, `HARD`, `ELITE`, `MASTER`); `count` is your completed count for that tier. The reward itself arrives as `LOOT` with `source.kind` `EVENT` when Loot is on.
 
 ## Responses
 
@@ -449,12 +462,12 @@ How the plugin reacts to each status:
 | `2xx` | Batch processed | Removes the batch from its queue |
 | `400` | Envelope malformed: bad JSON, missing envelope field, 0 or more than 500 events | Drops the batch and logs a warning |
 | `401` | Token missing, invalid or expired | Stops sending, keeps queueing (up to 5,000 events), shows "Paused: token rejected". Resumes when the user changes the URL or token, or a "Test connection" succeeds. The same batch is then resent with the same `batchId`. |
-| `403` | Token valid but not allowed to write this `accountHash` | Same as `401` |
+| `403` | Token valid but not allowed to write this `accountId` | Same as `401` |
 | `413` | Body over 256 KB | Splits the batch in half, gives each half a new `batchId`, keeps every `eventId`, and sends both |
 | `415` | Unsupported `Content-Type` or `Content-Encoding` | Resends the same batch once without gzip, then drops it |
 | `422` | `schemaVersion` not supported | Stops sending and shows "Paused: update plugin" until the user changes the URL or token, or a test succeeds |
 | `429` | Rate limited | Waits `Retry-After` seconds (integer seconds), then resends the same batch. Without the header it uses normal backoff. |
-| `5xx`, `3xx`, other `4xx`, timeout, network error | Transient | Resends the same batch with the same `batchId` after 2 s, doubling to a 5 min cap, with ±20% jitter |
+| `5xx`, `3xx`, other `4xx`, timeout, network error | Transient | Resends the same batch with the same `batchId` after a backoff of 2 s, doubling to a 5 min cap, with ±20% jitter. The minimum gap between requests still applies: 5 s for a batch with an urgent event, 30 s otherwise. |
 
 Connect, write and read timeouts are 10 s each. Respond well inside that.
 
@@ -463,8 +476,8 @@ Connect, write and read timeouts are 10 s each. Respond well inside that.
 ```http
 GET /osrs/v1/ping HTTP/1.1
 Authorization: Bearer 7f3a9c2e
-X-Schema-Version: 1
-User-Agent: RuneLite/1.13.10-1a2b3c4 live-updater/1.0.0
+X-Schema-Version: 2
+User-Agent: RuneLite/1.13.10-1a2b3c4 live-updater/1.1.0
 Cache-Control: no-cache
 ```
 
@@ -480,31 +493,31 @@ Return `200` with an optional `label` (shown to the user as "OK: <label>") when 
 ## What the plugin guarantees
 
 - Nothing is sent until the user turns "Send data" on and enters a valid endpoint URL. Turning it off clears the queue and stops all requests.
-- One request in flight per client at a time. In steady state that is at most one `POST` every 5 s, sooner only when 100 or more events are waiting.
+- One request in flight per client at a time. Regular events (`XP`, `LEVEL`, `STATS_SNAPSHOT`, `QUEST`, `DEATH`, `COMBAT_ACHIEVEMENT`, `ACHIEVEMENT_DIARY`, `SLAYER_TASK`, `CLUE` and loot under the user's instant value) go out at most once every 30 s. `PET`, `COLLECTION_LOG`, `KILL_COUNT`, and loot worth at least the user's instant value (10,000 gp by default) trigger a send 2 s later, and the "Sync now" button sends right away; neither sooner than 5 s after the previous request. Every request carries everything queued plus all held `XP`. Retries follow the same limits. The one exception is when the client shuts down or the plugin is turned off: the plugin then makes a final attempt to send what is queued, for up to 3 s.
 - Every batch holds 1 to 500 events, is at most 256 KB of uncompressed JSON, and belongs to one account. When the account changes, the old account's events are sent first.
 - `eventId` never changes once created, including across retries and `413` splits. `batchId` stays the same across retries of the same batch.
 - Delivery is at least once and best effort. Batches can arrive more than once and out of order after retries.
-- The plugin buffers up to 5,000 events. When the buffer is full it drops the oldest events. The next `STATS_SNAPSHOT` lets you reconcile totals.
+- The plugin buffers up to 5,000 events. When the buffer is full it drops the oldest events. If the user has stat snapshots on, the next `STATS_SNAPSHOT` lets you reconcile totals; otherwise the next `XP` event per skill carries the current total.
 - The plugin keeps no state on disk. A client restart loses anything still queued.
-- Only the logged-in player's own data is sent. Never sent: other players' chat or names (except a PvP killer in `DEATH`), location coordinates, bank or inventory contents, or credentials.
-- Under normal conditions most events arrive within about 5 s of happening. `XP` can take up to about 10 s because gains are coalesced before they are queued.
+- Only the logged-in player's own data is sent. Never sent: other players' chat or names, the world number, location, login or logout times, session data, bank or inventory contents, RuneLite's raw account hash, or credentials.
+- Under normal conditions `PET`, `COLLECTION_LOG`, `KILL_COUNT` and valuable `LOOT` arrive within about 5 s, and other events within 30 s. `XP` can take up to about 90 s, because gains are held until a request goes out; any request, including an urgent one, carries all held `XP`.
 
 ## What your receiver must guarantee
 
 - Accept gzipped and plain bodies, and `Content-Type: application/json` with no charset parameter.
 - Deduplicate on `eventId`. A repeated `eventId` counts as a duplicate and changes nothing. Keep seen IDs for at least 7 days. `batchId` may be used as a fast path, but `eventId` is the authority because split batches get new `batchId`s.
-- Store `accountHash` exactly as sent. Values are outside JavaScript's safe integer range.
-- Ignore unknown fields at every level, and accept unknown enum values (skills, loot source kinds, account types, end reasons) as-is.
+- Store `accountId` exactly as sent.
+- Ignore unknown fields at every level, and accept unknown enum values (skills, loot source kinds, account types) as-is.
 - Reject an unknown event `type` per event with `unknown_type` and accept the rest of the batch.
-- Order events by `occurredAt`, then `tick` within a `sessionId`. For running XP totals keep the highest `xp` per skill.
+- Order events by `occurredAt`. For running XP totals keep the highest `xp` per skill.
 - Always send a numeric `Retry-After` with `429`.
 - Do not redirect `/v1/events` or `/v1/ping`.
 - Treat all data as self-reported. Anyone with a valid token can send fabricated events, so add plausibility checks (XP never decreases, XP between 0 and 200,000,000, kill counts never decrease per name, `occurredAt` not more than 5 minutes ahead of receipt) before using it for rankings or prizes.
-- Treat `accountHash` as an opaque private key, and give users a way to delete all data for their `accountHash`.
+- Treat `accountId` as an opaque private key, and give users a way to delete all data for their `accountId`.
 
 ## Full example exchange
 
-A world hop after a short session: the plugin sends one batch with the end of the old session and the start of the new one.
+A boss kill during a Slayer task: one batch with the batched XP and the kill count.
 
 ```http
 POST /osrs/v1/events HTTP/1.1
@@ -513,55 +526,31 @@ Authorization: Bearer 7f3a9c2e
 Content-Type: application/json
 Content-Encoding: gzip
 Idempotency-Key: 5d0c2b1a-9e8f-4a7b-b6c5-d4e3f2a1b0c9
-X-Schema-Version: 1
-User-Agent: RuneLite/1.13.10-1a2b3c4 live-updater/1.0.0
+X-Schema-Version: 2
+User-Agent: RuneLite/1.13.10-1a2b3c4 live-updater/1.1.0
 
 <gzip of the JSON below>
 ```
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "batchId": "5d0c2b1a-9e8f-4a7b-b6c5-d4e3f2a1b0c9",
   "sentAt": 1765370130000,
-  "client": { "plugin": "live-updater", "pluginVersion": "1.0.0", "runeliteVersion": "1.13.10" },
-  "account": { "accountHash": "-4711237890123456789", "rsn": "Zezima", "accountType": "NORMAL" },
+  "client": { "plugin": "live-updater", "pluginVersion": "1.1.0", "runeliteVersion": "1.13.10" },
+  "account": { "accountId": "728b7fb0e862b8ee93a3a5bee519b0a31abc4f852465f1d334908006960f8995", "rsn": "Zezima", "accountType": "NORMAL" },
   "events": [
     {
       "eventId": "3c1d8e2a-7f5b-4c9e-a1d0-6b2e8f4a9c37",
       "type": "XP",
       "occurredAt": 1765370124000,
-      "tick": 208,
-      "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-      "world": 420,
       "data": { "skill": "SLAYER", "gained": 1254, "xp": 9101254, "level": 95 }
     },
     {
       "eventId": "e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b",
       "type": "KILL_COUNT",
       "occurredAt": 1765370125200,
-      "tick": 210,
-      "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-      "world": 420,
       "data": { "name": "Vorkath", "count": 412, "timeMs": 61200, "personalBest": false }
-    },
-    {
-      "eventId": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a",
-      "type": "SESSION_END",
-      "occurredAt": 1765370127000,
-      "tick": 213,
-      "sessionId": "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90",
-      "world": 420,
-      "data": { "reason": "HOP", "durationMs": 127000 }
-    },
-    {
-      "eventId": "0f4c1b7e-2d0a-4b8e-9a41-5c3e7d2f1a90",
-      "type": "SESSION_START",
-      "occurredAt": 1765370129400,
-      "tick": 0,
-      "sessionId": "2b6d8f0a-1c3e-4a5b-9d7f-8e0a2c4b6d8f",
-      "world": 330,
-      "data": {}
     }
   ]
 }
@@ -571,14 +560,14 @@ User-Agent: RuneLite/1.13.10-1a2b3c4 live-updater/1.0.0
 HTTP/1.1 202 Accepted
 Content-Type: application/json
 
-{ "batchId": "5d0c2b1a-9e8f-4a7b-b6c5-d4e3f2a1b0c9", "accepted": 4, "duplicates": 0, "rejected": [] }
+{ "batchId": "5d0c2b1a-9e8f-4a7b-b6c5-d4e3f2a1b0c9", "accepted": 2, "duplicates": 0, "rejected": [] }
 ```
 
-If the receiver had answered `503` instead, the plugin would resend the identical batch (same `batchId`, same `eventId`s, new `sentAt`) about 2 s later, then 4 s, 8 s and so on up to 5 minutes. A late duplicate of an already stored batch must come back as `"accepted": 0, "duplicates": 4`.
+If the receiver had answered `503` instead, the plugin would resend the identical batch (same `batchId`, same `eventId`s, new `sentAt`) 5 s later, because the batch holds a `KILL_COUNT`, and then with a doubling backoff up to 5 minutes. A late duplicate of an already stored batch must come back as `"accepted": 0, "duplicates": 2`.
 
 ## Testing your receiver
 
-A receiver conforms to v1 when each of these passes as an automated test:
+A receiver conforms to v2 when each of these passes as an automated test:
 
 - `POST /v1/events` with a valid batch of mixed types returns `202` with `accepted` equal to the event count.
 - Resending the same batch returns `202` with every event counted in `duplicates` and no data change.
@@ -591,8 +580,22 @@ A receiver conforms to v1 when each of these passes as an automated test:
 - An unsupported `schemaVersion` returns `422`.
 - Rate limiting returns `429` with a `Retry-After` header.
 - `GET /v1/ping` returns `200` with a valid token and `401` without, and writes nothing.
-- `accountHash` values outside JavaScript's safe integer range round-trip exactly.
 - Out-of-order batches produce the same final per-skill `xp` as in-order delivery.
-- A user can delete all stored data for their `accountHash`.
+- A user can delete all stored data for their `accountId`.
 
 [`tools/test_receiver.py`](../tools/test_receiver.py) is a minimal reference receiver that implements the validation, deduplication and status rules above. Read it alongside this guide.
+
+## Changes from v1
+
+Plugin 1.1.0 sends `schemaVersion` 2. These are breaking changes for a v1 receiver:
+
+- `account.accountHash` is replaced by `account.accountId`, a one-way hash of the account hash. The same account gets a different identifier than in v1, so existing v1 data will not link to it automatically.
+- Events no longer have `tick`, `sessionId` or `world`.
+- `SESSION_START` and `SESSION_END` are no longer sent.
+- `DEATH` no longer names a player killer; `killer` is `{ "kind": "PLAYER" }` for PvP deaths.
+- `XP` gains are held and sent with the next request, triggered at 1,000 XP or 1 minute, instead of about every 5 s.
+- New event types: `COMBAT_ACHIEVEMENT`, `ACHIEVEMENT_DIARY`, `SLAYER_TASK` and `CLUE`.
+- Only `XP`, `LEVEL` and `KILL_COUNT` are on by default.
+- Requests are at least 30 s apart for regular events and at least 5 s apart for urgent ones (pets, collection log slots, kill counts, valuable loot, Sync now), where v1 sent about every 5 s.
+
+A receiver that answers `422` to schema 2 pauses the plugin with "Paused: update plugin".

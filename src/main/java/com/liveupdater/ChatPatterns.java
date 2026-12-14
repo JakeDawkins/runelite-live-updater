@@ -24,6 +24,20 @@ final class ChatPatterns
 	private static final Pattern UNTRADEABLE_DROP = Pattern.compile("^Untradeable drop: (?<item>.+)$");
 	private static final Pattern QUEST = Pattern.compile("(?i)^Congratulations, you(?:'|’)ve completed a quest: (?<quest>.+?)\\.?$");
 
+	private static final Pattern COMBAT_TASK = Pattern.compile(
+		"^Congratulations, you(?:'|’)ve completed an? (?<tier>\\w+) combat task: (?<task>.+?)(?: \\(\\d+ points?\\))?\\.$");
+	private static final Pattern DIARY = Pattern.compile(
+		"^Congratulations! You have completed all of the (?<difficulty>\\w+) tasks in the (?<area>.+?) area\\b.*");
+	private static final Pattern CLUE = Pattern.compile(
+		"^You have completed (?<count>[0-9,]+) (?<tier>\\w+) Treasure Trails?\\.$");
+	private static final Pattern SLAYER_TASK = Pattern.compile(
+		"^You have completed your task! You killed (?<killed>[0-9,]+) (?<monster>[^.]+)\\..*");
+	private static final Pattern SLAYER_BOSS = Pattern.compile(
+		"^You are granted .+ Slayer XP for completing your boss task against(?: the)? (?<boss>.+?)(?: boss)?\\.$");
+	private static final Pattern SLAYER_TOTAL = Pattern.compile(
+		"^You've completed (?:at least )?(?<tasks>[0-9,]+) (?:Wilderness |Mortimer )?tasks?"
+			+ "(?: and received (?<points>[0-9,]+) points| and reached the maximum amount of Slayer points \\((?<max>[0-9,]+)\\))?.*");
+
 	private static final String PET_FOLLOWED = "You have a funny feeling like you're being followed";
 	private static final String PET_BACKPACK = "You feel something weird sneaking into your backpack";
 	private static final String PET_DUPLICATE = "You have a funny feeling like you would have been followed";
@@ -44,6 +58,45 @@ final class ChatPatterns
 	{
 		long timeMs;
 		boolean personalBest;
+	}
+
+	@Value
+	static class CombatTask
+	{
+		String tier;
+		String task;
+		int points;
+	}
+
+	@Value
+	static class Diary
+	{
+		String area;
+		String difficulty;
+	}
+
+	@Value
+	static class Clue
+	{
+		String tier;
+		int count;
+	}
+
+	@Value
+	static class SlayerTask
+	{
+		String monster;
+		int killed;
+	}
+
+	@Value
+	static class SlayerTotal
+	{
+		int tasksCompleted;
+		/**
+		 * Points received for this task, or null when the message does not say.
+		 */
+		Integer points;
 	}
 
 	@Value
@@ -92,6 +145,97 @@ final class ChatPatterns
 	{
 		Matcher m = QUEST.matcher(message);
 		return m.matches() ? m.group("quest").trim() : null;
+	}
+
+	/**
+	 * Combat achievement task completion. Points come from the tier (easy 1 through grandmaster 6).
+	 */
+	static CombatTask combatTask(String message)
+	{
+		Matcher m = COMBAT_TASK.matcher(message);
+		if (!m.matches())
+		{
+			return null;
+		}
+		String tier = m.group("tier").toUpperCase();
+		int points;
+		switch (tier)
+		{
+			case "EASY":
+				points = 1;
+				break;
+			case "MEDIUM":
+				points = 2;
+				break;
+			case "HARD":
+				points = 3;
+				break;
+			case "ELITE":
+				points = 4;
+				break;
+			case "MASTER":
+				points = 5;
+				break;
+			case "GRANDMASTER":
+				points = 6;
+				break;
+			default:
+				return null;
+		}
+		return new CombatTask(tier, m.group("task").trim(), points);
+	}
+
+	/**
+	 * Achievement diary tier completion. This text arrives as a message box, not a game message.
+	 */
+	static Diary diary(String message)
+	{
+		Matcher m = DIARY.matcher(message);
+		return m.matches() ? new Diary(m.group("area").trim(), m.group("difficulty").toUpperCase()) : null;
+	}
+
+	static Clue clue(String message)
+	{
+		Matcher m = CLUE.matcher(message);
+		if (!m.matches())
+		{
+			return null;
+		}
+		Integer count = parseNumber(m.group("count"));
+		return count == null ? null : new Clue(m.group("tier").toUpperCase(), count);
+	}
+
+	static SlayerTask slayerTask(String message)
+	{
+		Matcher m = SLAYER_TASK.matcher(message);
+		if (!m.matches())
+		{
+			return null;
+		}
+		Integer killed = parseNumber(m.group("killed"));
+		return killed == null ? null : new SlayerTask(m.group("monster").trim(), killed);
+	}
+
+	/**
+	 * The boss name from a boss task bonus message, which comes just before the task message
+	 * (whose monster is then just "Bosses").
+	 */
+	static String slayerBoss(String message)
+	{
+		Matcher m = SLAYER_BOSS.matcher(message);
+		return m.matches() ? m.group("boss").trim() : null;
+	}
+
+	static SlayerTotal slayerTotal(String message)
+	{
+		Matcher m = SLAYER_TOTAL.matcher(message);
+		if (!m.matches())
+		{
+			return null;
+		}
+		Integer tasks = parseNumber(m.group("tasks"));
+		String points = m.group("points") != null ? m.group("points") : m.group("max");
+		return tasks == null ? null : new SlayerTotal(tasks, points == null ? null : parseNumber(points));
 	}
 
 	static Pet pet(String message)

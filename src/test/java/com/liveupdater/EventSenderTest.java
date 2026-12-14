@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPInputStream;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
@@ -40,6 +41,7 @@ public class EventSenderTest
 	private static final String URL = "https://receiver.test/osrs/";
 
 	private final Gson gson = new Gson();
+	private final AtomicLong clock = new AtomicLong(1_700_000_000_000L);
 	private FakeReceiver receiver;
 	private EventSender sender;
 
@@ -98,7 +100,7 @@ public class EventSenderTest
 	{
 		receiver = new FakeReceiver();
 		OkHttpClient http = new OkHttpClient.Builder().addInterceptor(receiver).build();
-		sender = new EventSender(http, gson, "1.0.0", "1.13.10");
+		sender = new EventSender(http, gson, "1.0.0", "1.13.10", clock::get);
 		sender.updateConfig(true, URL, "secret-token");
 	}
 
@@ -108,10 +110,32 @@ public class EventSenderTest
 		sender.stop();
 	}
 
-	private static LiveEvent event(AccountInfo account, String padding)
+	private LiveEvent event(AccountInfo account, String padding)
 	{
-		return new LiveEvent("XP", System.currentTimeMillis(), 1, "e7a1c9d2-0b3f-4e6a-9d58-2f1c7b4a6e90", 420,
-			LiveEvent.data("skill", "SLAYER", "gained", 10, "xp", 100, "level", 2, "pad", padding), account);
+		return new LiveEvent("XP", clock.get(),
+			LiveEvent.data("skill", "SLAYER", "gained", 10, "xp", 100, "level", 2, "pad", padding), account,
+			"Slayer +10 XP", false);
+	}
+
+	private LiveEvent urgentEvent()
+	{
+		return new LiveEvent("PET", clock.get(), LiveEvent.data("name", "Vorki", "duplicate", false, "backpack", false),
+			ACCOUNT, "Pet: Vorki", true);
+	}
+
+	/**
+	 * Runs one send check at the current fake time and waits for the sender thread to finish it.
+	 */
+	private void tick() throws Exception
+	{
+		sender.tickNow();
+		status();
+	}
+
+	private void assertRequestsStay(int expected) throws Exception
+	{
+		Thread.sleep(200);
+		assertEquals(expected, receiver.requests.size());
 	}
 
 	private void enqueue(int count, AccountInfo account, String padding)
@@ -132,6 +156,16 @@ public class EventSenderTest
 		return sender.statusAsync().get(5, TimeUnit.SECONDS);
 	}
 
+	private void awaitAccepted(long accepted) throws Exception
+	{
+		long deadline = System.currentTimeMillis() + 5_000;
+		while (status().getAccepted() < accepted)
+		{
+			assertTrue("timed out waiting for a request", System.currentTimeMillis() < deadline);
+			Thread.sleep(20);
+		}
+	}
+
 	@Test
 	public void sendsContractHeadersAndEnvelope() throws Exception
 	{
@@ -143,32 +177,35 @@ public class EventSenderTest
 		assertEquals("https://receiver.test/osrs/v1/events", request.url().toString());
 		assertEquals("POST", request.method());
 		assertEquals("Bearer secret-token", request.header("Authorization"));
-		assertEquals("1", request.header("X-Schema-Version"));
+		assertEquals("2", request.header("X-Schema-Version"));
 		assertEquals("live-updater/1.0.0", request.header("User-Agent"));
 		assertEquals("application/json", request.body().contentType().toString());
 		assertNull(request.header("Content-Encoding"));
 
 		JsonObject body = receiver.json(0);
-		assertEquals(1, body.get("schemaVersion").getAsInt());
+		assertEquals(2, body.get("schemaVersion").getAsInt());
 		assertEquals(request.header("Idempotency-Key"), body.get("batchId").getAsString());
 		assertTrue(body.get("sentAt").getAsLong() > 0);
 		assertEquals("live-updater", body.getAsJsonObject("client").get("plugin").getAsString());
 		assertEquals("1.13.10", body.getAsJsonObject("client").get("runeliteVersion").getAsString());
-		JsonElement hash = body.getAsJsonObject("account").get("accountHash");
-		assertTrue(hash.getAsJsonPrimitive().isString());
-		assertEquals("-4711237890123456789", hash.getAsString());
+		JsonObject account = body.getAsJsonObject("account");
+		assertEquals(ACCOUNT.getAccountId(), account.get("accountId").getAsString());
+		assertFalse("the raw account hash is never sent", account.has("accountHash"));
 
 		JsonArray events = body.getAsJsonArray("events");
 		assertEquals(3, events.size());
 		JsonObject first = events.get(0).getAsJsonObject();
 		assertNotNull(first.get("eventId"));
 		assertEquals("XP", first.get("type").getAsString());
-		assertEquals(420, first.get("world").getAsInt());
+		assertFalse("no world", first.has("world"));
+		assertFalse("no session", first.has("sessionId"));
+		assertFalse("no tick", first.has("tick"));
+		assertFalse("summary is local only", first.has("summary"));
 		assertFalse("account must not leak into events", first.has("account"));
 		assertFalse("null optional fields are omitted", first.getAsJsonObject("data").has("pad"));
 
 		SyncStatus status = status();
-		assertEquals("Sending", status.getStatusLine());
+		assertEquals("Ready", status.getStatusLine());
 		assertEquals(1, status.getAccepted());
 		assertEquals(0, status.getQueueDepth());
 	}
@@ -221,8 +258,8 @@ public class EventSenderTest
 		enqueue(2, OTHER, null);
 		flush();
 		assertEquals(2, receiver.requests.size());
-		assertEquals(ACCOUNT.getAccountHash(), receiver.json(0).getAsJsonObject("account").get("accountHash").getAsString());
-		assertEquals(OTHER.getAccountHash(), receiver.json(1).getAsJsonObject("account").get("accountHash").getAsString());
+		assertEquals(ACCOUNT.getAccountId(), receiver.json(0).getAsJsonObject("account").get("accountId").getAsString());
+		assertEquals(OTHER.getAccountId(), receiver.json(1).getAsJsonObject("account").get("accountId").getAsString());
 	}
 
 	@Test
@@ -262,7 +299,7 @@ public class EventSenderTest
 		flush();
 		assertEquals(2, receiver.requests.size());
 		assertEquals(receiver.requests.get(0).header("Idempotency-Key"), receiver.requests.get(1).header("Idempotency-Key"));
-		assertEquals("Sending", status().getStatusLine());
+		assertEquals("Ready", status().getStatusLine());
 	}
 
 	@Test
@@ -351,6 +388,162 @@ public class EventSenderTest
 		assertEquals(EventSender.BUFFER_CAP, status.getQueueDepth());
 		assertEquals(7, status.getDropped());
 		assertEquals("Not configured", status.getStatusLine());
+	}
+
+	@Test
+	public void regularEventsWait30SecondsAfterARequest() throws Exception
+	{
+		enqueue(1, ACCOUNT, null);
+		tick();
+		awaitAccepted(1);
+
+		enqueue(1, ACCOUNT, null);
+		clock.addAndGet(29_000);
+		tick();
+		assertRequestsStay(1);
+		assertEquals(1, status().getNextSendSeconds());
+
+		clock.addAndGet(1_000);
+		tick();
+		awaitAccepted(2);
+		assertEquals(-1, status().getNextSendSeconds());
+	}
+
+	@Test
+	public void urgentEventsGoOutAfterTwoSecondsWithEverythingQueued() throws Exception
+	{
+		enqueue(1, ACCOUNT, null);
+		tick();
+		awaitAccepted(1);
+
+		clock.addAndGet(10_000);
+		enqueue(2, ACCOUNT, null);
+		sender.enqueue(urgentEvent());
+		tick();
+		assertRequestsStay(1);
+
+		clock.addAndGet(1_000);
+		sender.enqueue(urgentEvent());
+		clock.addAndGet(1_000);
+		tick();
+		awaitAccepted(2);
+		assertEquals("the second pet and the queued XP share the request", 4,
+			receiver.json(1).getAsJsonArray("events").size());
+	}
+
+	@Test
+	public void urgentRequestsAreAtLeast5SecondsApart() throws Exception
+	{
+		sender.enqueue(urgentEvent());
+		clock.addAndGet(2_000);
+		tick();
+		awaitAccepted(1);
+
+		sender.enqueue(urgentEvent());
+		clock.addAndGet(2_000);
+		tick();
+		assertRequestsStay(1);
+		assertEquals("5 s after the first request", 3, status().getNextSendSeconds());
+
+		clock.addAndGet(3_000);
+		tick();
+		awaitAccepted(2);
+	}
+
+	@Test
+	public void syncNowSendsWithin5SecondsOfTheLastRequest() throws Exception
+	{
+		enqueue(1, ACCOUNT, null);
+		tick();
+		awaitAccepted(1);
+
+		enqueue(1, ACCOUNT, null);
+		clock.addAndGet(3_000);
+		sender.syncNow();
+		assertRequestsStay(1);
+
+		clock.addAndGet(2_000);
+		tick();
+		awaitAccepted(2);
+
+		sender.syncNow();
+		assertRequestsStay(2);
+	}
+
+	@Test
+	public void beforeSendHookEventsGoInTheSameRequest() throws Exception
+	{
+		sender.setBeforeSend(done ->
+		{
+			sender.enqueue(event(ACCOUNT, null));
+			done.run();
+		});
+		sender.enqueue(urgentEvent());
+		clock.addAndGet(2_000);
+		tick();
+		awaitAccepted(1);
+		assertEquals(1, receiver.requests.size());
+		assertEquals("held XP rides with the pet", 2, receiver.json(0).getAsJsonArray("events").size());
+	}
+
+	@Test
+	public void requestSendWaitsForTheRegularGapThenSendsHeldXp() throws Exception
+	{
+		List<Integer> hookCalls = Collections.synchronizedList(new ArrayList<>());
+		sender.setBeforeSend(done ->
+		{
+			hookCalls.add(1);
+			if (hookCalls.size() == 2)
+			{
+				sender.enqueue(event(ACCOUNT, null));
+			}
+			done.run();
+		});
+		enqueue(1, ACCOUNT, null);
+		tick();
+		awaitAccepted(1);
+
+		sender.requestSend();
+		clock.addAndGet(10_000);
+		tick();
+		assertRequestsStay(1);
+		assertEquals(20, status().getNextSendSeconds());
+
+		clock.addAndGet(20_000);
+		tick();
+		awaitAccepted(2);
+		assertEquals(2, hookCalls.size());
+	}
+
+	@Test
+	public void requestSendWithNothingHeldSendsNothing() throws Exception
+	{
+		sender.requestSend();
+		tick();
+		assertRequestsStay(0);
+		assertEquals(-1, status().getNextSendSeconds());
+	}
+
+	@Test
+	public void statusListsQueuedEventsUpToCap() throws Exception
+	{
+		sender.updateConfig(true, "", "");
+		enqueue(EventSender.MAX_QUEUED_SUMMARIES + 5, ACCOUNT, null);
+		SyncStatus status = status();
+		assertEquals(EventSender.MAX_QUEUED_SUMMARIES + 5, status.getQueueDepth());
+		assertEquals(EventSender.MAX_QUEUED_SUMMARIES, status.getQueued().size());
+		assertEquals("Slayer +10 XP", status.getQueued().get(0));
+		assertEquals("nothing can be sent while not configured", -1, status.getNextSendSeconds());
+	}
+
+	@Test
+	public void accountIdIsStableOneWayHash()
+	{
+		String id = AccountInfo.idFor(-4711237890123456789L);
+		assertEquals(64, id.length());
+		assertEquals(id, AccountInfo.idFor(-4711237890123456789L));
+		assertNotEquals(id, AccountInfo.idFor(-4711237890123456788L));
+		assertFalse(id.contains("4711237890123456789"));
 	}
 
 	@Test

@@ -2,7 +2,7 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Throwaway local receiver for the Live Updater ingest contract v1.
+"""Throwaway local receiver for the Live Updater ingest contract v2.
 
 Logs every batch, dedupes on eventId, validates the envelope and each event, and can be told to
 return any status code on demand so you can exercise retries, pauses and splits.
@@ -28,10 +28,11 @@ from urllib.parse import parse_qs, urlparse
 
 MAX_BODY = 256 * 1024
 MAX_EVENTS = 500
-SUPPORTED_SCHEMA = {1}
+SUPPORTED_SCHEMA = {2}
 KNOWN_TYPES = {
-    "SESSION_START", "STATS_SNAPSHOT", "XP", "LEVEL", "LOOT", "KILL_COUNT",
-    "COLLECTION_LOG", "PET", "QUEST", "DEATH", "SESSION_END",
+    "STATS_SNAPSHOT", "XP", "LEVEL", "LOOT", "KILL_COUNT",
+    "COLLECTION_LOG", "PET", "QUEST", "DEATH",
+    "COMBAT_ACHIEVEMENT", "ACHIEVEMENT_DIARY", "SLAYER_TASK", "CLUE",
 }
 REQUIRED_DATA = {
     "XP": ["skill", "gained", "xp", "level"],
@@ -40,8 +41,11 @@ REQUIRED_DATA = {
     "KILL_COUNT": ["name", "count"],
     "COLLECTION_LOG": ["itemName"],
     "QUEST": ["name"],
-    "SESSION_END": ["reason"],
     "STATS_SNAPSHOT": ["skills"],
+    "COMBAT_ACHIEVEMENT": ["tier", "task", "points"],
+    "ACHIEVEMENT_DIARY": ["area", "difficulty"],
+    "SLAYER_TASK": ["monster", "killed"],
+    "CLUE": ["tier", "count"],
 }
 
 lock = threading.Lock()
@@ -56,7 +60,7 @@ def error_body(code, message):
 def validate_event(event):
     if not isinstance(event, dict):
         return "invalid_field", "event", "must be an object"
-    for field in ("eventId", "type", "occurredAt", "sessionId", "data"):
+    for field in ("eventId", "type", "occurredAt", "data"):
         if field not in event:
             return "missing_field", field, "required"
     if event["type"] not in KNOWN_TYPES:
@@ -167,11 +171,11 @@ class Handler(BaseHTTPRequestHandler):
                     accepted += 1
 
         account = batch["account"]
-        print(f"batch {batch['batchId']} account={account.get('rsn')} ({account.get('accountHash')}) "
+        print(f"batch {batch['batchId']} account={account.get('rsn')} ({account.get('accountId')}) "
               f"events={len(events)} accepted={accepted} duplicates={duplicates} rejected={len(rejected)} "
               f"gzip={encoding == 'gzip'}")
         for event in events:
-            print(f"  {event.get('type'):<15} tick={event.get('tick')} {json.dumps(event.get('data'))}")
+            print(f"  {event.get('type'):<15} {json.dumps(event.get('data'))}")
         self.send_json(202, {"batchId": batch["batchId"], "accepted": accepted,
                              "duplicates": duplicates, "rejected": rejected})
 

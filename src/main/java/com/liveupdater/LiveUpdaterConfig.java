@@ -28,7 +28,7 @@ public interface LiveUpdaterConfig extends Config
 		keyName = "syncEnabled",
 		name = "Send data",
 		description = "Master switch. Nothing is sent until this is on and an endpoint URL is set.",
-		warning = "This feature submits your IP address, account hash, display name, XP, loot and kill counts"
+		warning = "This feature submits your IP address, display name, XP, loot and kill counts"
 			+ " to a 3rd-party server not controlled or verified by RuneLite developers.",
 		position = 0,
 		section = connectionSection
@@ -63,7 +63,13 @@ public interface LiveUpdaterConfig extends Config
 		return "";
 	}
 
-	@ConfigItem(keyName = "sendXp", name = "XP drops", description = "Send XP gains", position = 0, section = dataSection)
+	@ConfigItem(
+		keyName = "sendXp",
+		name = "XP gains",
+		description = "Send XP gained. Held XP goes with every request, and 1,000 XP or 1 minute after your first unsent gain triggers one",
+		position = 0,
+		section = dataSection
+	)
 	default boolean sendXp()
 	{
 		return true;
@@ -78,7 +84,7 @@ public interface LiveUpdaterConfig extends Config
 	@ConfigItem(keyName = "sendLoot", name = "Loot", description = "Send loot drops", position = 2, section = dataSection)
 	default boolean sendLoot()
 	{
-		return true;
+		return false;
 	}
 
 	@ConfigItem(
@@ -93,7 +99,20 @@ public interface LiveUpdaterConfig extends Config
 		return 0;
 	}
 
-	@ConfigItem(keyName = "sendKillCount", name = "Kill counts", description = "Send boss and activity kill counts", position = 4, section = dataSection)
+	@ConfigItem(
+		keyName = "instantLootValue",
+		name = "Send loot instantly from (gp)",
+		description = "Loot worth at least this much is sent within seconds. Cheaper loot waits for the regular send,"
+			+ " at most twice a minute. Pets, collection log slots and kill counts are always sent within seconds.",
+		position = 4,
+		section = dataSection
+	)
+	default int instantLootValue()
+	{
+		return 10_000;
+	}
+
+	@ConfigItem(keyName = "sendKillCount", name = "Kill counts", description = "Send boss and activity kill counts", position = 5, section = dataSection)
 	default boolean sendKillCount()
 	{
 		return true;
@@ -103,41 +122,89 @@ public interface LiveUpdaterConfig extends Config
 		keyName = "sendCollectionLog",
 		name = "Collection log",
 		description = "Send new collection log slots. Needs the in-game collection log chat notification on.",
-		position = 5,
+		position = 6,
 		section = dataSection
 	)
 	default boolean sendCollectionLog()
 	{
-		return true;
+		return false;
 	}
 
-	@ConfigItem(keyName = "sendPets", name = "Pets", description = "Send pet drops", position = 6, section = dataSection)
+	@ConfigItem(keyName = "sendPets", name = "Pets", description = "Send pet drops", position = 7, section = dataSection)
 	default boolean sendPets()
 	{
-		return true;
+		return false;
 	}
 
-	@ConfigItem(keyName = "sendQuests", name = "Quests", description = "Send quest completions", position = 7, section = dataSection)
+	@ConfigItem(keyName = "sendQuests", name = "Quests", description = "Send quest completions", position = 8, section = dataSection)
 	default boolean sendQuests()
 	{
-		return true;
+		return false;
 	}
 
-	@ConfigItem(keyName = "sendDeaths", name = "Deaths", description = "Send your deaths", position = 8, section = dataSection)
+	@ConfigItem(keyName = "sendDeaths", name = "Deaths", description = "Send your deaths", position = 9, section = dataSection)
 	default boolean sendDeaths()
 	{
-		return true;
+		return false;
 	}
 
 	@ConfigItem(
 		keyName = "sendSnapshots",
 		name = "Stat snapshots",
-		description = "Send all skill totals on login and every 30 minutes",
-		position = 9,
+		description = "Send all skill totals with your first XP batch after login, then at most every 30 minutes",
+		position = 10,
 		section = dataSection
 	)
 	default boolean sendSnapshots()
 	{
-		return true;
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sendCombatAchievements",
+		name = "Combat achievements",
+		description = "Send combat achievement tasks you complete, with their tier and points",
+		position = 11,
+		section = dataSection
+	)
+	default boolean sendCombatAchievements()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sendDiaries",
+		name = "Achievement diaries",
+		description = "Send achievement diary tiers you complete",
+		position = 12,
+		section = dataSection
+	)
+	default boolean sendDiaries()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sendSlayerTasks",
+		name = "Slayer tasks",
+		description = "Send Slayer tasks you complete, with the monster, kills, tasks completed and points received",
+		position = 13,
+		section = dataSection
+	)
+	default boolean sendSlayerTasks()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sendClues",
+		name = "Clue completions",
+		description = "Send clue scrolls you complete, with the tier and your completed count",
+		position = 14,
+		section = dataSection
+	)
+	default boolean sendClues()
+	{
+		return false;
 	}
 }
